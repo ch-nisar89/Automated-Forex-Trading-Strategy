@@ -8,17 +8,25 @@ output: pdf_document
 ```{r}
 install.packages("quantmod")
 install.packages("TTR")
-install.packages("keras")
 install.packages("zoo")
-
-
-
-library(quantmod)
-library(zoo)
+install.packages("ggplot2")
+install.packages("GA")
 
 
 ```
 
+```{r}
+rownames(installed.packages())
+```
+
+```{r}
+library(quantmod)
+library(zoo)
+library(ggplot2)
+library(GA)
+
+
+```
 
 ```{r}
 # Fetch historical data
@@ -52,78 +60,201 @@ print(paste("Number of days fetched after interpolation:", num_days))
 ```
 ```{r}
 head(data_clean)
-tail(data_clean)
 ```
 ```{r}
 colnames(data_clean) <- gsub("GBPUSD=X.", "", colnames(data_clean))
 head(data_clean)
 ```
-
+ 
 ```{r}
-# Calculate MACD using the "Close" column of the cleaned data
-data_clean$MACD <- MACD(data_clean[, "Close"])$macd
+# Calculate the 10-period and 21-period moving averages using the Close price
+data_clean$MA10 <- SMA(data_clean$Close, 10)
+data_clean$MA21 <- SMA(data_clean$Close, 21)
 
-# Calculate RSI using the "Close" column of the cleaned data
-data_clean$RSI <- RSI(data_clean[, "Close"], n = 14)
-
-
-# Calculate Bollinger Bands
-n <- 20 # The typical period used for Bollinger Bands is 20
-sd <- 2 # The standard deviation multiplier, typically set to 2
-
-data_clean$BB_mid <- SMA(data_clean[, "Close"], n) # Middle Band = 20-day SMA
-data_clean$BB_up <- data_clean$BB_mid + (sd * runSD(data_clean[, "Close"], n)) # Upper Band = Middle Band + (2 * Standard Deviation)
-data_clean$BB_down <- data_clean$BB_mid - (sd * runSD(data_clean[, "Close"], n)) # Lower Band = Middle Band - (2 * Standard Deviation)
 
 # Inspect the first few rows to confirm the calculations
-head(data_clean, 35) # Viewing more rows to see where bands start to populate
+head(data_clean, 25) # Viewing more rows to see where bands start to populate
 ```
+
 ```{r}
-sum(is.na(data_clean$Close))
-sum(is.na(data_clean$BB_down))
-sum(is.na(data_clean$BB_up))
-sum(is.na(data_clean$MACD))
-sum(is.na(data_clean$signal))
-sum(is.na(data_clean$RSI))
+print(class(data_clean$Close))
+print(data_clean$Close[i-1] - data_clean$Close[i])
 ```
-```{r}
-# Initialize a column for the trading signals
-data_clean$Trade_Signal <- NA  # NA for no action, 1 for buy, -1 for sell
-data_clean$signal <- EMA(data_clean$MACD, n = 9)  # Typical signal line calculation
 
 
-# Enhanced NA check and trading logic application
-for(i in 2:nrow(data_clean)) {
-  # Gather relevant data for current and previous iteration to check for NAs
-  current_data <- data_clean[i, c("Close", "BB_down", "BB_up", "MACD", "signal", "RSI")]
-  prev_data <- data_clean[i-1, c("Close", "BB_down", "BB_up", "MACD", "signal", "RSI")]
-  
-  # Check if any NA values are present in the current or previous set of data
-  if(any(is.na(c(current_data, prev_data)))) {
-    next  # Skip this iteration if any NA is found
+```{r eval=FALSE, include=FALSE}
+# Example of initializing a data frame
+
+
+str(data_clean)
+
+
+print(paste("i:", i, "Attempting to access indices:", i-3, "to", i-1))
+
+# Directly access the slices reported to be attempted
+print(data_clean$Close[2:4])
+
+summary(data_clean)
+
+
+if(any(c(i-3, i-1) <= 0)) {
+  print(paste("Invalid index detected at i:", i))
+}
+
+for(i in 4:n) {
+  print(paste("i:", i, "Accessing Close[i-3:i]:", paste(i-3, "to", i)))
+  # Temporarily comment out the rest to isolate the error
+  # Access a single, uncomplicated element
+  print(data_clean$Close[i-1])
+}
+
+
+```
+
+
+
+```{r}
+# Assuming you've already initialized and calculated MA10, MA21, and Close in data_clean
+n <- nrow(data_clean)
+sellSignals <- rep(NA, n)
+stopLosses <- rep(NA, n)
+takeProfits <- rep(NA, n)
+priceDropThreshold <- 25 / 10000 # Adjusted for price level instead of pips
+stopLossPips <- 250 / 10000 # Adjusted for price level instead of pips
+takeProfitPips <- 20 / 10000 # Adjusted for price level instead of pips
+
+# Adjusted loop with correct assignments and additional diagnostic checks
+for(i in 4:n) {
+  # Diagnostic message to ensure we're not hitting unexpected indices
+  if (i-3 < 1 || i-1 > n) {
+    print(paste("Skipping iteration due to out-of-bounds index:", i))
+    next # Skip this iteration
   }
   
-  # Entry Conditions
-  if(data_clean$Close[i-1] < data_clean$BB_down[i-1] && data_clean$Close[i] > data_clean$BB_down[i] &&
-     data_clean$MACD[i] > data_clean$signal[i] && data_clean$MACD[i-1] <= data_clean$signal[i-1] &&
-     data_clean$RSI[i] > 30 && data_clean$RSI[i] < 70) {
-    data_clean$Trade_Signal[i] <- 1  # Buy signal
-  }
-  
-  # Exit Conditions
-  if(data_clean$Close[i-1] > data_clean$BB_up[i-1] && data_clean$Close[i] < data_clean$BB_up[i] &&
-     data_clean$MACD[i] < data_clean$signal[i] && data_clean$MACD[i-1] >= data_clean$signal[i-1] &&
-     data_clean$RSI[i] < 70 && data_clean$RSI[i] > 30) {
-    data_clean$Trade_Signal[i] <- -1  # Sell signal
+  if(!anyNA(data_clean$MA10[i-1:i]) && !anyNA(data_clean$MA21[i-1:i]) && !anyNA(data_clean$Close[i-3:i])) {
+    maShortPrev_Greater_maLongPrev <- data_clean$MA10[i-1] > data_clean$MA21[i-1]
+    maShort_Less_maLong <- data_clean$MA10[i] < data_clean$MA21[i]
+    priceDrop <- (data_clean$Close[i-1] - data_clean$Close[i]) > priceDropThreshold
+    
+    confirmation <- all(data_clean$Close[i-3:i-1] < data_clean$MA10[i-3:i-1])
+    isRetracement <- any(data_clean$High[i-1] > data_clean$MA21[i] | data_clean$Low[i-1] > data_clean$MA21[i])
+    retracementTouch <- isRetracement && data_clean$Close[i-1] < data_clean$MA21[i]
+    
+    if(maShortPrev_Greater_maLongPrev && maShort_Less_maLong && priceDrop && confirmation && retracementTouch) {
+      print(paste("Signal generated at index:", i))
+      sellSignals[i] <- 1
+      stopLosses[i] <- data_clean$Close[i] + stopLossPips
+      takeProfits[i] <- data_clean$Close[i] - takeProfitPips
+    } else {
+      sellSignals[i] <- 0
+    }
   }
 }
 
+data_clean$SellSignal <- sellSignals
+data_clean$StopLoss <- stopLosses
+data_clean$TakeProfit <- takeProfits
 ```
 
 
 ```{r}
-# View the signals
-signals <- data_clean[!is.na(data_clean$Trade_Signal), ]
-print(signals)
+# Summary of signals and levels
+summary(data_clean$SellSignal, na.rm = TRUE)
+summary(data_clean$StopLoss, na.rm = TRUE)
+summary(data_clean$TakeProfit, na.rm = TRUE)
+
+# Count how many signals were generated
+num_signals <- sum(!is.na(data_clean$SellSignal) & data_clean$SellSignal == 1, na.rm = TRUE)
+print(paste("Number of sell signals generated:", num_signals))
 ```
+
+
+
+```{r}
+library(quantmod)
+library(xts)
+
+
+# Plot Close prices
+plot(data_clean$Close, type = 'l', col = 'blue', main = "Close Prices with Sell Signals", xlab = "Date", ylab = "Price")
+
+# Overlay Sell Signals
+sellSignalIndices <- which(!is.na(data_clean$SellSignal) & data_clean$SellSignal == 1)
+points(index(data_clean)[sellSignalIndices], data_clean$Close[sellSignalIndices], col = 'red', pch = 20)
+
+
+
+library(ggplot2)
+
+# Convert xts object to data frame for ggplot
+data_clean_df <- fortify.zoo(data_clean)
+
+# Add row index as a Date column for plotting
+data_clean_df$Date <- rownames(data_clean_df)
+data_clean_df$Date <- as.Date(data_clean_df$Date, format="%Y-%m-%d")
+
+# Create basic plot with ggplot
+p <- ggplot(data_clean_df, aes(x = Date, y = Close)) +
+  geom_line(colour = "blue", size = 1) + 
+  ggtitle("Close Prices with Sell Signals") +
+  xlab("Date") + ylab("Price") +
+  theme_minimal()
+
+# Overlay Sell Signals
+# Filter for rows with sell signals
+sell_signals <- data_clean_df[!is.na(data_clean_df$SellSignal) & data_clean_df$SellSignal == 1, ]
+p <- p + geom_point(data = sell_signals, aes(x = Date, y = Close), colour = "red", size = 3)
+
+# Print the plot
+print(p)
+
+sum(is.na(data_clean_df$Date))
+
+
+
+```
+
+```{r}
+library(ggplot2)
+library(xts) # For handling time-series objects
+
+# Ensure data_df includes SellSignal and Date
+data_df <- as.data.frame(data_clean)
+data_df$Date <- index(data_clean)
+
+# Convert SellSignal to a factor for coloring
+data_df$SellSignal <- factor(data_df$SellSignal, levels = c(0, 1))
+
+# Visualization
+ggplot(data_df, aes(x = Date)) +
+  geom_line(aes(y = Close, color = "Close Price")) +
+  geom_line(aes(y = MA10, color = "MA10")) +
+  geom_line(aes(y = MA21, color = "MA21")) +
+  geom_point(data = subset(data_df, SellSignal == 1), aes(y = Close, color = "Sell Signal"), shape = 4, size = 3, na.rm = TRUE) +
+  scale_color_manual(values = c("Close Price" = "black", "MA10" = "blue", "MA21" = "red", "Sell Signal" = "green")) +
+  theme_minimal() +
+  labs(title = "Forex Trading Strategy Visualization", y = "Price (USD)", color = "Legend") +
+  theme(legend.position = "bottom")
+
+
+
+
+str(data_df)
+summary(data_df)
+
+```
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
