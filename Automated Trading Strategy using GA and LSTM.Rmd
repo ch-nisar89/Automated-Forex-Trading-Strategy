@@ -1,0 +1,129 @@
+---
+title: "Automated Trading Strategy"
+author: "Nisar Ahmed"
+date: "`r Sys.Date()`"
+output: pdf_document
+---
+
+```{r}
+install.packages("quantmod")
+install.packages("TTR")
+install.packages("keras")
+install.packages("zoo")
+
+
+
+library(quantmod)
+library(zoo)
+
+
+```
+
+
+```{r}
+# Fetch historical data
+symbol <- "GBPUSD=X"  # This symbol might vary based on the data source
+data <- getSymbols(symbol, src = "yahoo", from = "2011-01-01", to = "2023-12-31", auto.assign = FALSE)
+```
+
+```{r}
+# Calculate the number of days of data fetched
+num_days <- nrow(data)
+
+# Print the number of days
+print(paste("Number of days fetched:", num_days))
+# Check for missing values
+sum(is.na(data))
+
+# Linear interpolation for each column
+data_clean <- data
+for(i in 1:ncol(data_clean)) {
+  data_clean[, i] <- na.approx(data_clean[, i])
+}
+
+# Check again for missing values
+sum(is.na(data_clean))
+
+# Calculate the number of days of data fetched
+num_days <- nrow(data_clean)
+
+# Print the number of days
+print(paste("Number of days fetched after interpolation:", num_days))
+```
+```{r}
+head(data_clean)
+tail(data_clean)
+```
+```{r}
+colnames(data_clean) <- gsub("GBPUSD=X.", "", colnames(data_clean))
+head(data_clean)
+```
+
+```{r}
+# Calculate MACD using the "Close" column of the cleaned data
+data_clean$MACD <- MACD(data_clean[, "Close"])$macd
+
+# Calculate RSI using the "Close" column of the cleaned data
+data_clean$RSI <- RSI(data_clean[, "Close"], n = 14)
+
+
+# Calculate Bollinger Bands
+n <- 20 # The typical period used for Bollinger Bands is 20
+sd <- 2 # The standard deviation multiplier, typically set to 2
+
+data_clean$BB_mid <- SMA(data_clean[, "Close"], n) # Middle Band = 20-day SMA
+data_clean$BB_up <- data_clean$BB_mid + (sd * runSD(data_clean[, "Close"], n)) # Upper Band = Middle Band + (2 * Standard Deviation)
+data_clean$BB_down <- data_clean$BB_mid - (sd * runSD(data_clean[, "Close"], n)) # Lower Band = Middle Band - (2 * Standard Deviation)
+
+# Inspect the first few rows to confirm the calculations
+head(data_clean, 35) # Viewing more rows to see where bands start to populate
+```
+```{r}
+sum(is.na(data_clean$Close))
+sum(is.na(data_clean$BB_down))
+sum(is.na(data_clean$BB_up))
+sum(is.na(data_clean$MACD))
+sum(is.na(data_clean$signal))
+sum(is.na(data_clean$RSI))
+```
+```{r}
+# Initialize a column for the trading signals
+data_clean$Trade_Signal <- NA  # NA for no action, 1 for buy, -1 for sell
+data_clean$signal <- EMA(data_clean$MACD, n = 9)  # Typical signal line calculation
+
+
+# Enhanced NA check and trading logic application
+for(i in 2:nrow(data_clean)) {
+  # Gather relevant data for current and previous iteration to check for NAs
+  current_data <- data_clean[i, c("Close", "BB_down", "BB_up", "MACD", "signal", "RSI")]
+  prev_data <- data_clean[i-1, c("Close", "BB_down", "BB_up", "MACD", "signal", "RSI")]
+  
+  # Check if any NA values are present in the current or previous set of data
+  if(any(is.na(c(current_data, prev_data)))) {
+    next  # Skip this iteration if any NA is found
+  }
+  
+  # Entry Conditions
+  if(data_clean$Close[i-1] < data_clean$BB_down[i-1] && data_clean$Close[i] > data_clean$BB_down[i] &&
+     data_clean$MACD[i] > data_clean$signal[i] && data_clean$MACD[i-1] <= data_clean$signal[i-1] &&
+     data_clean$RSI[i] > 30 && data_clean$RSI[i] < 70) {
+    data_clean$Trade_Signal[i] <- 1  # Buy signal
+  }
+  
+  # Exit Conditions
+  if(data_clean$Close[i-1] > data_clean$BB_up[i-1] && data_clean$Close[i] < data_clean$BB_up[i] &&
+     data_clean$MACD[i] < data_clean$signal[i] && data_clean$MACD[i-1] >= data_clean$signal[i-1] &&
+     data_clean$RSI[i] < 70 && data_clean$RSI[i] > 30) {
+    data_clean$Trade_Signal[i] <- -1  # Sell signal
+  }
+}
+
+```
+
+
+```{r}
+# View the signals
+signals <- data_clean[!is.na(data_clean$Trade_Signal), ]
+print(signals)
+```
+
