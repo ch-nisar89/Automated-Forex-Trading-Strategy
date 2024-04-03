@@ -1,38 +1,40 @@
 ---
-title: "Automated Trading Strategy"
+title: "Untitled"
 author: "Nisar Ahmed"
 date: "`r Sys.Date()`"
 output: pdf_document
 ---
 
 ```{r}
-install.packages("quantmod")
-install.packages("TTR")
-install.packages("zoo")
-install.packages("ggplot2")
-install.packages("GA")
-
-
+necessary_packages <- c("GA", "quantmod", "TTR", "xts", "zoo", "PerformanceAnalytics", "dplyr", "reshape2", "tidyr", "ggplot2")
+for(package in necessary_packages) {
+  if (!requireNamespace(package, quietly = TRUE)) {
+    install.packages(package)
+  }
+}
 ```
 
 ```{r}
-rownames(installed.packages())
-```
-
-```{r}
-library(quantmod)
-library(zoo)
-library(ggplot2)
 library(GA)
-
-
+library(quantmod)
+library(xts)
+library(zoo)
+library(TTR)
+library(PerformanceAnalytics)
+library(dplyr)
+library(ggplot2)
+library(reshape2)
+library(tidyr)
 ```
+
+
 
 ```{r}
 # Fetch historical data
 symbol <- "GBPUSD=X"  # This symbol might vary based on the data source
 data <- getSymbols(symbol, src = "yahoo", from = "2011-01-01", to = "2023-12-31", auto.assign = FALSE)
 ```
+
 
 ```{r}
 # Calculate the number of days of data fetched
@@ -57,200 +59,408 @@ num_days <- nrow(data_clean)
 
 # Print the number of days
 print(paste("Number of days fetched after interpolation:", num_days))
-```
-```{r}
-head(data_clean)
-```
-```{r}
+
+
 colnames(data_clean) <- gsub("GBPUSD=X.", "", colnames(data_clean))
 head(data_clean)
 ```
- 
+
+# Indicators Calculations
 ```{r}
-# Calculate the 10-period and 21-period moving averages using the Close price
-data_clean$MA10 <- SMA(data_clean$Close, 10)
-data_clean$MA21 <- SMA(data_clean$Close, 21)
+
+# Ensure we're working with the cleaned data
+data <- data_clean
+
+# Calculate Indicators
+data$SMA50 <- SMA(Cl(data), 50)
+data$RSI14 <- RSI(Cl(data), 14)
+macd_values <- MACD(Cl(data))
+data$MACD <- macd_values$macd
+data$Signal <- macd_values$signal
 
 
-# Inspect the first few rows to confirm the calculations
-head(data_clean, 25) # Viewing more rows to see where bands start to populate
+
+# Let's check the first few rows to ensure our calculations are reflected
+head(data, 52)
 ```
 
+# Signal Generation
 ```{r}
-print(class(data_clean$Close))
-print(data_clean$Close[i-1] - data_clean$Close[i])
-```
-
-
-```{r eval=FALSE, include=FALSE}
-# Example of initializing a data frame
-
-
-str(data_clean)
-
-
-print(paste("i:", i, "Attempting to access indices:", i-3, "to", i-1))
-
-# Directly access the slices reported to be attempted
-print(data_clean$Close[2:4])
-
-summary(data_clean)
-
-
-if(any(c(i-3, i-1) <= 0)) {
-  print(paste("Invalid index detected at i:", i))
-}
-
-for(i in 4:n) {
-  print(paste("i:", i, "Accessing Close[i-3:i]:", paste(i-3, "to", i)))
-  # Temporarily comment out the rest to isolate the error
-  # Access a single, uncomplicated element
-  print(data_clean$Close[i-1])
-}
-
-
-```
-
-
-
-```{r}
-# Assuming you've already initialized and calculated MA10, MA21, and Close in data_clean
-n <- nrow(data_clean)
-sellSignals <- rep(NA, n)
-stopLosses <- rep(NA, n)
-takeProfits <- rep(NA, n)
-priceDropThreshold <- 25 / 10000 # Adjusted for price level instead of pips
-stopLossPips <- 250 / 10000 # Adjusted for price level instead of pips
-takeProfitPips <- 20 / 10000 # Adjusted for price level instead of pips
-
-# Adjusted loop with correct assignments and additional diagnostic checks
-for(i in 4:n) {
-  # Diagnostic message to ensure we're not hitting unexpected indices
-  if (i-3 < 1 || i-1 > n) {
-    print(paste("Skipping iteration due to out-of-bounds index:", i))
-    next # Skip this iteration
-  }
+generateSignals <- function(data) {
+  n <- nrow(data)
+  signals <- numeric(n)  # Initialize signal vector with zeros
   
-  if(!anyNA(data_clean$MA10[i-1:i]) && !anyNA(data_clean$MA21[i-1:i]) && !anyNA(data_clean$Close[i-3:i])) {
-    maShortPrev_Greater_maLongPrev <- data_clean$MA10[i-1] > data_clean$MA21[i-1]
-    maShort_Less_maLong <- data_clean$MA10[i] < data_clean$MA21[i]
-    priceDrop <- (data_clean$Close[i-1] - data_clean$Close[i]) > priceDropThreshold
-    
-    confirmation <- all(data_clean$Close[i-3:i-1] < data_clean$MA10[i-3:i-1])
-    isRetracement <- any(data_clean$High[i-1] > data_clean$MA21[i] | data_clean$Low[i-1] > data_clean$MA21[i])
-    retracementTouch <- isRetracement && data_clean$Close[i-1] < data_clean$MA21[i]
-    
-    if(maShortPrev_Greater_maLongPrev && maShort_Less_maLong && priceDrop && confirmation && retracementTouch) {
-      print(paste("Signal generated at index:", i))
-      sellSignals[i] <- 1
-      stopLosses[i] <- data_clean$Close[i] + stopLossPips
-      takeProfits[i] <- data_clean$Close[i] - takeProfitPips
+  for (i in 2:n) {
+    # Check for NA values in relevant fields for current and previous day
+    if (is.na(data$SMA50[i]) | is.na(data$MACD[i]) | is.na(data$Signal[i]) | 
+        is.na(data$MACD[i-1]) | is.na(data$Signal[i-1])) {
+      signals[i] <- 0  # If any NA, skip this iteration with a hold signal
     } else {
-      sellSignals[i] <- 0
+      # Buy signal: Closing price above SMA50 AND MACD crosses above Signal line
+      if (Cl(data[i]) > data$SMA50[i] && data$MACD[i] > data$Signal[i] && data$MACD[i-1] <= data$Signal[i-1]) {
+        signals[i] <- 1
+      }
+      # Sell signal: Closing price below SMA50 AND MACD crosses below Signal line
+      else if (Cl(data[i]) < data$SMA50[i] && data$MACD[i] < data$Signal[i] && data$MACD[i-1] >= data$Signal[i-1]) {
+        signals[i] <- -1
+      }
+      # Hold: None of the above conditions are met
+      else {
+        signals[i] <- 0
+      }
     }
   }
+  
+  return(signals)
 }
 
-data_clean$SellSignal <- sellSignals
-data_clean$StopLoss <- stopLosses
-data_clean$TakeProfit <- takeProfits
+# Apply the function to your data
+data$Signals <- generateSignals(data)
 ```
 
 
 ```{r}
-# Summary of signals and levels
-summary(data_clean$SellSignal, na.rm = TRUE)
-summary(data_clean$StopLoss, na.rm = TRUE)
-summary(data_clean$TakeProfit, na.rm = TRUE)
+# Initialize data$Position to 0 instead of NA
+data$Position <- numeric(nrow(data)) # Default to 0 indicating no action/hold
 
-# Count how many signals were generated
-num_signals <- sum(!is.na(data_clean$SellSignal) & data_clean$SellSignal == 1, na.rm = TRUE)
-print(paste("Number of sell signals generated:", num_signals))
+# Updated loop for SL and TP logic to handle NA in data$Position
+for(i in 2:nrow(data)) {
+  # Skip if the previous position is NA (or adjust this logic as needed)
+  if(is.na(data$Position[i-1])) next
+  
+  if(data$Position[i-1] == 1) { # If in a buy position
+    # Check for SL condition
+    if(data$Low[i] <= (data$Close[i-1] - stopLoss)) {
+      data$Position[i] <- 0
+      data$ExitReason[i] <- "SL"
+    }
+    # Check for TP condition
+    else if(data$High[i] >= (data$Close[i-1] + takeProfit)) {
+      data$Position[i] <- 0
+      data$ExitReason[i] <- "TP"
+    }
+    else {
+      data$Position[i] <- data$Position[i-1] # Hold the position
+    }
+  }
+  # Add an else condition to handle when data$Position[i-1] is not 1
+  else {
+    # This ensures data$Position[i] gets explicitly set, preventing propagation of NA values
+    data$Position[i] <- data$Position[i-1]
+  }
+  # You can add more conditions here for other position types (e.g., short selling)
+}
 ```
+
+
+```{r}
+# Assume SL and TP are defined as fixed price differences for demonstration
+stopLoss <- 0.005 # e.g., 50 pips for GBPUSD
+takeProfit <- 0.010 # e.g., 100 pips for GBPUSD
+
+# Initialize vectors to store the exit reasons for each trade
+data$ExitReason <- NA
+
+for(i in 2:nrow(data)) {
+  if(data$Position[i-1] == 1) { # If in a buy position
+    # Check for SL condition
+    if(data$Low[i] <= (data$Close[i-1] - stopLoss)) {
+      data$Position[i] <- 0
+      data$ExitReason[i] <- "SL"
+    }
+    # Check for TP condition
+    else if(data$High[i] >= (data$Close[i-1] + takeProfit)) {
+      data$Position[i] <- 0
+      data$ExitReason[i] <- "TP"
+    }
+    else {
+      data$Position[i] <- data$Position[i-1] # Hold the position
+    }
+  }
+  # Similar logic can be added for sell positions if your strategy allows short selling
+}
+
+```
+
+
+
+# Trade Execution
+```{r}
+executeTrades <- function(data) {
+  position <- 0  # No position initially
+  positions <- numeric(nrow(data))
+  
+  for (i in 1:nrow(data)) {
+    if (data$Signals[i] == 1 && position == 0) {
+      position <- 1  # Enter buy position
+    } else if (data$Signals[i] == -1 && position == 1) {
+      position <- 0  # Exit position
+    }
+    positions[i] <- position
+  }
+  
+  return(positions)
+}
+
+data$Position <- executeTrades(data)
+```
+
+
+
+```{r}
+chartSeries(data, TA=NULL)
+addSMA(n=50, col="blue")
+addTA(ifelse(data$Signals == 1, Cl(data), NA), on=1, col="green", pch=16)
+addTA(ifelse(data$Signals == -1, Cl(data), NA), on=1, col="red", pch=16)
+```
+
+```{r}
+# Total Number of Buy Trades
+totalBuys <- sum(data$Signals == 1)
+
+# Total Number of Sell Trades
+totalSells <- sum(data$Signals == -1)
+
+# Total Number of Trades (Buy + Sell)
+totalTrades <- totalBuys + totalSells
+
+# Print the summary
+cat("Summary of Trading Signals:\n")
+cat("Total Trades: ", totalTrades, "\n")
+cat("Buy Trades: ", totalBuys, "\n")
+cat("Sell Trades: ", totalSells, "\n")
+```
+
+
+```{r}
+# Initial setup
+initialDeposit <- 10000
+accountBalance <- initialDeposit
+accountBalances <- rep(initialDeposit, nrow(data)) # Initialize with the initial deposit
+
+for(i in 1:(nrow(data)-1)) {
+  if(data$Signals[i] == 1) {
+    # Simplified trade logic here
+    accountBalances[i+1] <- accountBalances[i] + 100 # Example profit, replace with your logic
+  } else {
+    accountBalances[i+1] <- accountBalances[i]
+  }
+}
+
+# Visualize the account balance over time
+plot(accountBalances, type = 'l', main = "Account Balance Over Time", ylab = "Balance", xlab = "Time")
+
+```
+
+
+
+```{r}
+# Initial Setup
+initialDeposit <- 10000
+accountBalance <- initialDeposit
+positionSize <- 0
+riskPerTrade <- 0.1  # Risking 10% of account balance per trade
+tpMultiplier <- 0.02  # Take profit at 2% above entry price
+slMultiplier <- 0.01  # Stop loss at 1% below entry price
+
+# Initialize vectors to store the balance and trade results
+accountBalances <- rep(NA, nrow(data))
+tradeResults <- rep(NA, nrow(data))
+accountBalances[1] <- initialDeposit
+
+# Trading loop
+for (i in 1:(nrow(data)-1)) {
+  if (data$Signals[i] == 1 && positionSize == 0) {  # Buy signal
+    entryPrice <- data$Open[i+1]
+    tpPrice <- entryPrice * (1 + tpMultiplier)
+    slPrice <- entryPrice * (1 - slMultiplier)  # Corrected assignment
+    positionSize <- (accountBalance * riskPerTrade) / entryPrice  # Calculate position size
+    for (j in (i+1):nrow(data)) {
+      currentPrice <- data$Close[j]
+      if (currentPrice >= tpPrice || currentPrice <= slPrice || data$Signals[j] == -1) {
+        tradeProfit <- (currentPrice - entryPrice) * positionSize  # Corrected assignment
+        accountBalance <- accountBalance + tradeProfit  # Corrected increment
+        positionSize <- 0  # Reset position size after closing the trade
+        break  # Exit the loop after closing the trade
+      }
+    }
+  }
+  accountBalances[i+1] <- accountBalance  # Update account balance for this iteration
+}
+
+# Visualization and Summary
+if (!is.null(accountBalances)) {
+  plot(accountBalances, type = 'l', main = "Account Balance Over Time", ylab = "Balance", xlab = "Time")
+}
+```
+
+
+
+
+```{r}
+# Initial Setup
+initialDeposit <- 10000
+accountBalance <- initialDeposit
+positionSize <- 0
+riskPerTrade <- 0.1  # Risking 10% of account balance per trade
+tpMultiplier <- 0.02  # Take profit at 2% above entry price
+slMultiplier <- 0.01  # Stop loss at 1% below entry price
+
+# Initialize vectors to store the balance and trade results
+accountBalances <- rep(NA, nrow(data))
+tradeResults <- rep(NA, nrow(data))
+accountBalances[1] <- initialDeposit
+
+# Trading loop
+# Enhanced NA check and debugging
+for (i in 1:(nrow(data)-1)) {
+  if (!is.na(data$Signals[i]) && data$Signals[i] == 1 && positionSize == 0) {  
+    entryPrice <- data$Open[i+1]
+    tpPrice <- entryPrice * (1 + tpMultiplier)
+    slPrice <- entryPrice * (1 - slMultiplier)
+    if (is.na(entryPrice) || is.na(tpPrice) || is.na(slPrice)) {
+      cat("NA detected in entry/tp/sl prices at i =", i, "\n")
+      next  # Skip to next iteration of the loop
+    }
+    positionSize <- (accountBalance * riskPerTrade) / entryPrice  
+    for (j in (i+1):nrow(data)) {
+      if (is.na(data$Close[j])) {
+        cat("NA detected in close price at j =", j, "\n")
+        break  
+      }
+      currentPrice <- data$Close[j]
+      if (!is.na(currentPrice) && !is.na(tpPrice) && !is.na(slPrice) &&
+          (currentPrice >= tpPrice || currentPrice <= slPrice || 
+           (!is.na(data$Signals[j]) && data$Signals[j] == -1))) {
+        tradeProfit <- (currentPrice - entryPrice) * positionSize
+        accountBalance <- accountBalance + tradeProfit
+        positionSize <- 0  
+        break  
+      }
+    }
+  }
+  accountBalances[i+1] <- accountBalance  
+}
+
+```
+
+
+
+
+
+
+
 
 
 
 ```{r}
 library(quantmod)
-library(xts)
+library(TTR)  # For technical indicators
+library(PerformanceAnalytics)  # For performance metrics
 
+# Fetch historical data
+symbol <- "GBPUSD=X"
+data <- getSymbols(symbol, src = "yahoo", from = "2011-01-01", to = "2023-12-31", auto.assign = FALSE)
 
-# Plot Close prices
-plot(data_clean$Close, type = 'l', col = 'blue', main = "Close Prices with Sell Signals", xlab = "Date", ylab = "Price")
+if (is.null(data)) {
+  stop("Failed to fetch data")
+}
 
-# Overlay Sell Signals
-sellSignalIndices <- which(!is.na(data_clean$SellSignal) & data_clean$SellSignal == 1)
-points(index(data_clean)[sellSignalIndices], data_clean$Close[sellSignalIndices], col = 'red', pch = 20)
+# Data cleaning and preparation
+num_days <- nrow(data)
+data_clean <- na.approx(data)  # Linear interpolation for NA values
+colnames(data_clean) <- gsub("GBPUSD=X.", "", colnames(data_clean))
 
+# Calculate technical indicators
+data_clean$SMA50 <- SMA(Cl(data_clean), 50)
+data_clean$RSI14 <- RSI(Cl(data_clean), 14)
+macd_values <- MACD(Cl(data_clean))
+data_clean$MACD <- macd_values$macd
+data_clean$Signal <- macd_values$signal
 
+# Improved signal generation with dynamic SL and TP based on ATR for risk management
+generateSignals <- function(data) {
+  n <- nrow(data)
+  signals <- numeric(n)
+  data$ATR <- ATR(HLC(data), 14)$atr  # Average True Range for dynamic SL/TP
+  
+  for (i in 2:n) {
+    if (!is.na(data$SMA50[i]) && !is.na(data$MACD[i]) && !is.na(data$Signal[i])) {
+      # Buy signal with dynamic SL/TP based on ATR
+      if (Cl(data[i]) > data$SMA50[i] && data$MACD[i] > data$Signal[i] && data$MACD[i-1] <= data$Signal[i-1]) {
+        signals[i] <- 1
+      }
+      # Sell signal with dynamic SL/TP based on ATR
+      else if (Cl(data[i]) < data$SMA50[i] && data$MACD[i] < data$Signal[i] && data$MACD[i-1] >= data$Signal[i-1]) {
+        signals[i] <- -1
+      }
+    }
+  }
+  
+  return(signals)
+}
 
-library(ggplot2)
-
-# Convert xts object to data frame for ggplot
-data_clean_df <- fortify.zoo(data_clean)
-
-# Add row index as a Date column for plotting
-data_clean_df$Date <- rownames(data_clean_df)
-data_clean_df$Date <- as.Date(data_clean_df$Date, format="%Y-%m-%d")
-
-# Create basic plot with ggplot
-p <- ggplot(data_clean_df, aes(x = Date, y = Close)) +
-  geom_line(colour = "blue", size = 1) + 
-  ggtitle("Close Prices with Sell Signals") +
-  xlab("Date") + ylab("Price") +
-  theme_minimal()
-
-# Overlay Sell Signals
-# Filter for rows with sell signals
-sell_signals <- data_clean_df[!is.na(data_clean_df$SellSignal) & data_clean_df$SellSignal == 1, ]
-p <- p + geom_point(data = sell_signals, aes(x = Date, y = Close), colour = "red", size = 3)
-
-# Print the plot
-print(p)
-
-sum(is.na(data_clean_df$Date))
-
-
-
+data_clean$Signals <- generateSignals(data_clean)
 ```
+
 
 ```{r}
-library(ggplot2)
-library(xts) # For handling time-series objects
+# Enhanced trade execution with dynamic SL and TP
+executeTrades <- function(data) {
+  positions <- rep(0, nrow(data))
+  stopLossMultiplier <- 1  # Adjust these multipliers based on risk preference
+  takeProfitMultiplier <- 2
+  
+  for (i in 2:nrow(data)) {
+    if (data$Signals[i] == 1 && positions[i-1] <= 0) {  # Enter buy
+      positions[i] <- 1
+    } else if (data$Signals[i] == -1 && positions[i-1] >= 0) {  # Enter sell
+      positions[i] <- -1
+    } else if (positions[i-1] != 0) {
+      # Dynamic SL and TP based on ATR
+      stopLoss <- data$ATR[i-1] * stopLossMultiplier
+      takeProfit <- data$ATR[i-1] * takeProfitMultiplier
+      
+      # Exit logic for long position
+      if (positions[i-1] == 1) {
+        if (data$Low[i] <= Cl(data[i-1]) - stopLoss || data$High[i] >= Cl(data[i-1]) + takeProfit) {
+          positions[i] <- 0  # Exit position
+        } else {
+          positions[i] <- positions[i-1]  # Hold
+        }
+      }
+      
+      # Exit logic for short position (if implemented)
+      # Additional logic goes here...
+    }
+  }
+  
+  return(positions)
+}
 
-# Ensure data_df includes SellSignal and Date
-data_df <- as.data.frame(data_clean)
-data_df$Date <- index(data_clean)
-
-# Convert SellSignal to a factor for coloring
-data_df$SellSignal <- factor(data_df$SellSignal, levels = c(0, 1))
-
-# Visualization
-ggplot(data_df, aes(x = Date)) +
-  geom_line(aes(y = Close, color = "Close Price")) +
-  geom_line(aes(y = MA10, color = "MA10")) +
-  geom_line(aes(y = MA21, color = "MA21")) +
-  geom_point(data = subset(data_df, SellSignal == 1), aes(y = Close, color = "Sell Signal"), shape = 4, size = 3, na.rm = TRUE) +
-  scale_color_manual(values = c("Close Price" = "black", "MA10" = "blue", "MA21" = "red", "Sell Signal" = "green")) +
-  theme_minimal() +
-  labs(title = "Forex Trading Strategy Visualization", y = "Price (USD)", color = "Legend") +
-  theme(legend.position = "bottom")
-
-
-
-
-str(data_df)
-summary(data_df)
-
+data_clean$Positions <- executeTrades(data_clean)
 ```
 
 
+```{r}
+# Performance Evaluation
+returns <- diff(log(Cl(data_clean)))
+strategy_returns <- returns * lag(data_clean$Positions, 1)
+charts.PerformanceSummary(strategy_returns)
 
+# Trade Summary
+tradeSummary <- function(data) {
+  totalBuys <- sum(data$Signals == 1)
+  totalSells <- sum(data$Signals == -1)
+  
+  cat("Summary of Trading Signals:\n")
+  cat("Total Trades: ", totalBuys + totalSells, "\n")
+  cat("Buy Trades: ", totalBuys, "\n")
+  cat("Sell Trades: ", totalSells, "\n")
+}
 
-
-
-
-
+tradeSummary(data_clean)
+```
 
 
 
