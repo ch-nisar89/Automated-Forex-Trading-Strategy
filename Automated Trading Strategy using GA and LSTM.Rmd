@@ -5,20 +5,23 @@ date: "`r Sys.Date()`"
 output: pdf_document
 ---
 
+# Part 1: Background to the Problem
+## Introduction of Automated Trading Strategy for Forex
+## Selection of Technical Indicators and Currency Pairs
+## Literarure Review
 
-# Step 1: Load necessary packages
+# Part 2: Overview of Data
+### Step 2(a): Loading necessary packages
 ```{r}
 necessary_packages <- c("GA", "quantmod", "TTR", "xts", "zoo", "PerformanceAnalytics", "dplyr", "reshape2", "tidyr", "ggplot2", "neuralnet", "rnn", "keras", "tensorflow")
 
-# Loop through each package to check if it's installed; install it if it's not
+# Loop through each package to check if it's installed
 for(package in necessary_packages) {
   if (!requireNamespace(package, quietly = TRUE)) {
     install.packages(package)
   }
 }
 
-
-# Load the packages into the session
 library(GA)
 library(quantmod)
 library(xts)
@@ -32,25 +35,27 @@ library(tidyr)
 library(neuralnet)
 library(rnn)
 library(keras)
-tensorflow::install_tensorflow()
+tensorflow::install_tensorflow(extra_packages = 'tensorflow-macos')
 
 ```
 
-# Step 2: Fetching the Historical Data
+# Step 2(b): Fetching the Historical Data
 ```{r}
-# Define the Forex pair symbol and fetch its historical data from Yahoo Finance
+# Defining the Forex pair symbol and fetching its historical data from Yahoo Finance
 symbol <- "GBPUSD=X"  # The Forex pair symbol for British Pound to US Dollar
 data <- getSymbols(symbol, src = "yahoo", from = "2011-01-01", to = "2023-12-31", auto.assign = FALSE)
 
-# Now, let's see how many days of data we've got and check for any gaps or missing values.
+# Checking for any gaps or missing values
 num_days <- nrow(data)
 print(paste("Number of days fetched:", num_days))
-sum(is.na(data))  # Checking for missing values
+sum(is.na(data))  
 
 ```
-# Step 3: Cleaning the Data
+# Step 2(c): Cleaning the Data
+Interpolating missing values linearly, this helps to maintain the integrity of the dataset for subsequent analysis by:
+- It preserves the continuity and integrity of our time series data, which is essential for accurate analysis.
+- It maintains the underlying trends in the data by estimating missing values with a straight line between existing points, making it particularly suitable for financial time series.
 ```{r}
-# Prepare the data by interpolating missing values linearly
 data_clean <- data
 for(i in 1:ncol(data_clean)) {
   data_clean[, i] <- na.approx(data_clean[, i])
@@ -59,12 +64,25 @@ for(i in 1:ncol(data_clean)) {
 # Double-check for any remaining missing values
 sum(is.na(data_clean))
 
-# Let's update our days count after cleaning and adjust column names for clarity
+# Updating our days count after cleaning and adjusting column names for clarity
 num_days <- nrow(data_clean)
 print(paste("Number of days fetched after interpolation:", num_days))
 colnames(data_clean) <- gsub("GBPUSD=X.", "", colnames(data_clean))
 head(data_clean)
 ```
+```{r}
+# Summary Statistics for Closing Prices
+summary_stats <- summary(data_clean$Close)
+print(summary_stats)
+
+# Plotting the Historical Closing Prices
+library(ggplot2)
+ggplot(data_clean, aes(x = index(data_clean), y = Close)) + 
+  geom_line() + 
+  labs(title = "GBP/USD Closing Prices Over Time", x = "Date", y = "Closing Price") + 
+  theme_minimal()
+```
+
 
 # Step 4: Indicators Calculations and Generating Signals - Moving Averages, RSI and Risk Mnahement
 ```{r}
@@ -397,7 +415,7 @@ print(paste("Final Balance:", final_balance))
 # Step 7: Model Development - NN
 # Fiting The LSTM Model
 ```{r}
-# Step 1: Preparation of the dataset
+# Preparation of the dataset
 start_date <- as.Date("2017-01-01")
 end_date <- as.Date("2019-12-31")
 subset_data <- window(data_clean, start = start_date, end = end_date)
@@ -431,7 +449,23 @@ X_train_reshaped <- array_reshape(X_train, c(nrow(X_train), sequence_length, fea
 X_test_reshaped <- array_reshape(X_test, c(nrow(X_test), sequence_length, features))
 
 
-# Step 3: Training the model
+# Define the LSTM model architecture
+model <- keras_model_sequential() %>%
+  layer_lstm(units = 50, input_shape = c(sequence_length, features)) %>%
+  layer_dense(units = 1)
+
+# Print the model summary to check the architecture
+summary(model)
+
+# Compiling the Model
+model %>% compile(
+  optimizer = 'adam',
+  loss = 'mean_squared_error',
+  metrics = 'mean_absolute_error'
+)
+
+
+# Training the model
 history <- model %>% fit(
   X_train_reshaped,
   Y_train,
@@ -448,156 +482,6 @@ evaluation <- model %>% evaluate(X_test_reshaped, Y_test)
 print(evaluation)
 ```
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-## Normalizing Data
-```{r}
-# Convert start_date and end_date to Date objects
-start_date <- as.Date("2017-01-01")
-end_date <- as.Date("2019-12-31")
-
-# Subset the data
-subset_data <- window(data_clean, start = start_date, end = end_date)
-
-# Extract closing prices from the subset data
-price_data <- Cl(subset_data)
-
-# Normalize the data
-scaled_data <- scale(price_data)
-
-# Define sequence length and features
-sequence_length <- 50  # Number of time steps to look back
-features <- 1  # Only considering closing prices as a feature for now
-
-# Calculate the length of price_data
-price_data_length <- length(price_data)
-
-# Create sequences of data
-X <- array(0, dim = c(price_data_length - sequence_length + 1, sequence_length, features))
-for (i in 1:(price_data_length - sequence_length + 1)) {
-  X[i,,] <- scaled_data[i:(i + sequence_length - 1)]
-}
-
-# Create target variable
-Y <- scaled_data[(sequence_length + 1):price_data_length]
-
-# Calculate train_size
-train_size <- floor(0.8 * length(Y))
-
-# Split data into training and testing sets
-X_train <- X[1:train_size,,]
-Y_train <- Y[1:train_size]
-X_test <- X[(train_size + 1):(price_data_length - sequence_length + 1),,]
-```
-
-
-
-# Preparing the Data for Keras
-```{r}
-# Reshape data for LSTM input
-X_train_reshaped <- array_reshape(X_train, c(nrow(X_train), sequence_length, features))
-X_test_reshaped <- array_reshape(X_test, c(nrow(X_test), sequence_length, features))
-```
-
-
-# Define the LSTM Model
-```{r}
-# Define model architecture
-model <- keras_model_sequential() %>%
-  layer_lstm(units = 50, input_shape = c(sequence_length, features), return_sequences = FALSE) %>%
-  layer_dense(units = 1)
-
-# Compile the model
-model %>% compile(
-  loss = 'mean_squared_error',
-  optimizer = optimizer_adam(),
-  metrics = c('mean_absolute_error')
-)
-
-# Summary of the model
-summary(model)
-```
-
-
-
-
-
-
-```{r}
-# Define start and end dates for the subset
-start_date <- as.Date("2017-01-01")
-end_date <- as.Date("2019-12-31")
-
-# Now, subset the dataframe based on the dates using dplyr::filter to avoid any naming conflict
-df_subset <- df %>%
-  dplyr::filter(date >= start_date & date <= end_date)
-
-# Assuming 'df_subset' now contains the relevant 'close' prices within the specified dates
-
-# Normalize the closing prices (scaled_data)
-scaled_data <- scale(df_subset$close)
-
-# Define the length of the input sequences
-sequence_length <- 50
-split_ratio <- 0.8
-
-# Create sequences and targets
-num_sequences <- length(scaled_data) - sequence_length
-X <- array(dim = c(num_sequences, sequence_length, 1))
-Y <- numeric(num_sequences)
-
-for (i in 1:num_sequences) {
-  X[i, , 1] <- scaled_data[i:(i + sequence_length - 1),]
-  Y[i] <- scaled_data[i + sequence_length,]
-}
-
-# Split the data into training and testing sets
-train_size <- floor(split_ratio * num_sequences)
-X_train <- X[1:train_size, , ]
-Y_train <- Y[1:train_size]
-X_test <- X[(train_size + 1):num_sequences, , ]
-Y_test <- Y[(train_size + 1):num_sequences]
-
-# Define and compile the LSTM model (ensure keras and tensorflow are configured)
-model <- keras_model_sequential() %>%
-  layer_lstm(units = 50, input_shape = c(sequence_length, 1)) %>%
-  layer_dense(units = 1)
-
-model %>% compile(
-  optimizer = 'adam',
-  loss = 'mean_squared_error',
-  metrics = 'mean_absolute_error'
-)
-
-# Fit the model
-history <- model %>% fit(
-  X_train, Y_train,
-  epochs = 100,
-  batch_size = 32,
-  validation_split = 0.2
-)
-
-# Evaluate the model on the test set
-evaluation <- model %>% evaluate(X_test, Y_test)
-print(evaluation)
-```
-
 ```{r}
 plot(history$metrics$val_loss, type = 'l', col = 'red', ylim = c(min(c(history$metrics$loss, history$metrics$val_loss)), max(c(history$metrics$loss, history$metrics$val_loss))), xlab = "Epochs", ylab = "Loss", main = "Training vs Validation Loss")
 lines(history$metrics$loss, type = 'l', col = 'blue')
@@ -607,6 +491,7 @@ plot(history$metrics$val_mean_absolute_error, type = 'l', col = 'red', ylim = c(
 lines(history$metrics$mean_absolute_error, type = 'l', col = 'blue')
 legend("topright", legend=c("Validation MAE", "Training MAE"), col=c("red", "blue"), lty=1)
 ```
+
 
 ```{r}
 # Extract final training metrics
@@ -623,100 +508,223 @@ cat("Final Training MAE:", final_train_mae, "\n")
 cat("Final Validation Loss:", final_val_loss, "\n")
 cat("Final Validation MAE:", final_val_mae, "\n")
 ```
-```{r}
-# Assuming 'evaluation' contains test metrics
-test_loss <- evaluation$loss
-test_mae <- evaluation$mean_absolute_error
 
-# Print test metrics
-cat("Test Loss:", test_loss, "\n")
-cat("Test MAE:", test_mae, "\n")
+
+# GA for Hyperparameter Tunning
+
+```{r}
+# Adjusted fitness function to use legacy Adam optimizer
+fitness_function <- function(params) {
+  units <- round(params[1])
+  batch_size <- round(params[2])
+  learning_rate <- params[3]
+
+  model <- keras_model_sequential() %>%
+    layer_lstm(units = units, input_shape = c(sequence_length, features)) %>%
+    layer_dense(units = 1)
+
+  # Using the legacy Adam optimizer
+  optimizer <- optimizer_adam(learning_rate = learning_rate)
+  
+  model %>% compile(
+    optimizer = optimizer,
+    loss = 'mean_squared_error',
+    metrics = 'mean_absolute_error'
+  )
+  
+  result <- model %>% fit(
+    X_train_reshaped,
+    Y_train,
+    epochs = 5,  # Reduced epochs for quicker evaluation
+    batch_size = batch_size,
+    validation_split = 0.2,
+    verbose = 0  # No output to keep the process clean
+  )
+  
+  # Use the validation loss as the objective to minimize
+  min_loss <- min(result$metrics$val_loss)
+  return(-min_loss)  # GA minimizes the fitness function, so return negative loss
+}
+
+
+# Running GA with direct configuration
+ga_opt <- ga(
+  type = "real-valued",
+  fitness = fitness_function,
+  lower = c(units = 10, batch_size = 16, learning_rate = 0.0001),  # Minimum values for each parameter
+  upper = c(units = 100, batch_size = 128, learning_rate = 0.01),  # Maximum values for each parameter
+  names = c("units", "batch_size", "learning_rate"),
+  popSize = 10,  # Lower population size to reduce computational demand
+  maxiter = 10,  # Lower number of iterations for quicker results
+  monitor = NULL  # Adjust this if needed to control GA progress monitoring
+)
+
+# Best parameters found
+best_params <- ga_opt@solution
+cat("Best Parameters Found:\n")
+print(best_params)
+
+```
+
+
+# Optimized Parameters for LSTM
+```{r}
+# Assuming the 'evaluation' variable holds the performance metrics of the initial model
+initial_loss <- evaluation[[1]]
+initial_mae <- evaluation[[2]]
+cat("Initial Model Loss: ", initial_loss, " - MAE: ", initial_mae, "\n")
+
+# Apply the optimized parameters found by the GA to train a new model
+optimized_units <- round(best_params[1, "units"])
+optimized_batch_size <- round(best_params[1, "batch_size"])
+optimized_learning_rate <- best_params[1, "learning_rate"]
+
+optimized_model <- keras_model_sequential() %>%
+  layer_lstm(units = optimized_units, input_shape = c(sequence_length, features)) %>%
+  layer_dense(units = 1)
+
+optimized_model %>% compile(
+  optimizer = optimizer_adam(learning_rate = optimized_learning_rate),
+  loss = 'mean_squared_error',
+  metrics = 'mean_absolute_error'
+)
+
+optimized_history <- optimized_model %>% fit(
+  X_train_reshaped,
+  Y_train,
+  epochs = 100,  # Or adjust based on the initial model's training configuration
+  batch_size = optimized_batch_size,
+  validation_split = 0.2
+)
+
+# Evaluate the optimized model
+optimized_evaluation <- optimized_model %>% evaluate(X_test_reshaped, Y_test)
+cat("\nOptimized Model Loss: ", optimized_evaluation[[1]], " - MAE: ", optimized_evaluation[[2]], "\n")
+
+# Compare the initial and optimized model performances
+cat("\nComparison:\n")
+cat("Initial Model Loss: ", initial_loss, " - MAE: ", initial_mae, "\n")
+cat("Optimized Model Loss: ", optimized_evaluation[[1]], " - MAE: ", optimized_evaluation[[2]], "\n")
+
+```
+
+
+
+# Detailed GA Hyperparameter Tuning
+
+```{r}
+# Install GA package if you haven't already
+if(!require(GA)) install.packages("GA")
+
+# The parallel package should already be installed, but just in case
+if(!require(parallel)) install.packages("parallel")
+
+# Load the libraries
+library(GA)
+library(parallel)
+
+# Assume these are your initial model's evaluation results
+initial_loss <- evaluation[[1]]
+initial_mae <- evaluation[[2]]
+cat("Initial Model Loss: ", initial_loss, " - MAE: ", initial_mae, "\n")
+
+
+# Assuming sequence_length and features are predefined
+sequence_length <- 50  # Example value
+features <- 1  # Example value
+
+# Adjusted fitness function to include early stopping and a focused parameter range
+fitness_function <- function(params) {
+  units <- round(params[1])
+  learning_rate <- params[2]
+  dropout_rate <- params[3]
+
+  model <- keras_model_sequential() %>%
+    layer_lstm(units = units, dropout = dropout_rate,
+               input_shape = c(sequence_length, features)) %>%
+    layer_dense(units = 1)
+  
+  optimizer <- optimizer_adam(learning_rate = learning_rate)
+  
+  model %>% compile(
+    optimizer = optimizer,
+    loss = 'mean_squared_error',
+    metrics = 'mean_absolute_error'
+  )
+  
+  early_stop <- callback_early_stopping(monitor = "val_loss", patience = 2, restore_best_weights = TRUE)
+  
+  result <- model %>% fit(
+    X_train_reshaped, Y_train,
+    epochs = 10,  # Starting with fewer epochs
+    batch_size = 32,  # Fixed batch size to simplify the optimization
+    validation_split = 0.2,
+    verbose = 0,
+    callbacks = list(early_stop)
+  )
+  
+  min_loss <- min(result$metrics$val_loss)
+  return(-min_loss)  # GA minimizes the fitness function, so we return negative loss
+}
+
+# Running GA with a focused parameter range and smaller population size
+ga_opt <- ga(
+  type = "real-valued",
+  fitness = fitness_function,
+  lower = c(20, 0.0001, 0.1),  # Units, Learning Rate, Dropout Rate
+  upper = c(100, 0.01, 0.4),  # Simplified upper bounds
+  popSize = 10,  # Reduced population size
+  maxiter = 10,  # Reduced number of iterations
+  parallel = FALSE,  # Disable parallel processing to avoid the error
+  monitor = NULL
+)
+
+# After GA Optimization, extract the best parameters
+cat("Optimized Hyperparameters:\n")
+best_params <- ga_opt@solution
+print(best_params)
+
+
+# Training the model with optimized parameters
+optimized_model <- keras_model_sequential() %>%
+  layer_lstm(units = round(best_params[1]), dropout = best_params[4], recurrent_dropout = best_params[5],
+             input_shape = c(sequence_length, features), return_sequences = round(best_params[6]) > 1) %>%
+  layer_dense(units = 1)
+
+optimized_model %>% compile(
+  optimizer = optimizer_adam(learning_rate = best_params[3]),
+  loss = 'mean_squared_error',
+  metrics = 'mean_absolute_error'
+)
+
+optimized_history <- optimized_model %>% fit(
+  X_train_reshaped, Y_train,
+  epochs = 100,
+  batch_size = round(best_params[2]),
+  validation_split = 0.2
+)
+
+# Evaluate the optimized model
+optimized_evaluation <- optimized_model %>% evaluate(X_test_reshaped, Y_test)
+cat("\nOptimized Model Loss: ", optimized_evaluation[[1]], " - MAE: ", optimized_evaluation[[2]], "\n")
 
 # Comparison
 cat("\nComparison:\n")
-cat("Training vs. Test Loss Difference:", abs(final_train_loss - test_loss), "\n")
-cat("Training vs. Test MAE Difference:", abs(final_train_mae - test_mae), "\n")
-cat("Validation vs. Test Loss Difference:", abs(final_val_loss - test_loss), "\n")
-cat("Validation vs. Test MAE Difference:", abs(final_val_mae - test_mae), "\n")
+cat("Initial Model Loss: ", initial_loss, " - MAE: ", initial_mae, "\n")
+cat("Optimized Model Loss: ", optimized_evaluation[[1]], " - MAE: ", optimized_evaluation[[2]], "\n")
 ```
 
 
 
 
-# Step 7: Model Development - NN
-## Selecting Data Subset to Ease out Computation
-```{r}
-# Example calculations for shortMA, longMA, and RSI, assuming 'data_in_sample' is an xts object
-shortMA <- SMA(Cl(data_in_sample), n=20)  # Short moving average
-longMA <- SMA(Cl(data_in_sample), n=50)   # Long moving average
-RSI <- RSI(Cl(data_in_sample), n=14)      # Relative Strength Index
-
-# Verify they are xts objects
-print(is.xts(shortMA))
-print(is.xts(longMA))
-print(is.xts(RSI))
-
-# If they are xts objects, proceed with normalization
-if(is.xts(shortMA) & is.xts(longMA) & is.xts(RSI)) {
-  data_in_sample_final$norm_shortMA <- as.xts(normalize_feature(shortMA), order.by = index(data_in_sample_final))
-  data_in_sample_final$norm_longMA <- as.xts(normalize_feature(longMA), order.by = index(data_in_sample_final))
-  data_in_sample_final$norm_RSI <- as.xts(normalize_feature(RSI), order.by = index(data_in_sample_final))
-} else {
-  stop("One of shortMA, longMA, or RSI is not an xts object.")
-}
 
 
 
-# Normalize Features for Neural Network
-normalize_feature <- function(feature) {
-  (feature - min(feature, na.rm = TRUE)) / (max(feature, na.rm = TRUE) - min(feature, na.rm = TRUE))
-}
 
 
-# Normalize the closing prices
-norm_close <- normalize_feature(Cl(data_in_sample))
-
-# Create an xts object for the normalized close prices using the same index as data_in_sample
-norm_close_xts <- xts(norm_close, order.by = index(data_in_sample))
-
-# Merge this normalized data back into the data_in_sample xts object
-# This method ensures alignment and avoids the mismatch error
-data_in_sample <- merge(data_in_sample, norm_close_xts, join = "left")
-
-# Rename the newly added column to "norm_close" to ensure clarity
-colnames(data_in_sample)[ncol(data_in_sample)] <- "norm_close"
 
 
-# Selectively keeping the essential columns to avoid duplication
-data_in_sample_final <- data_in_sample[, c("Open", "High", "Low", "Close", "Volume", "Adjusted", "norm_close")]
-
-data_in_sample_final$normalized_shortMA <- data_in_sample$normalized_shortMA 
-data_in_sample_final$normalized_longMA <- data_in_sample$normalized_longMA   
-data_in_sample_final$normalized_RSI <- data_in_sample$normalized_RSI        
-
-# Check the structure to ensure it's as intended without duplicated information
-head(data_in_sample_final, 20)
 
 
-# Normalize
-data_in_sample_final$normalized_shortMA <- normalize_feature(shortMA)
-data_in_sample_final$normalized_longMA <- normalize_feature(longMA)
-data_in_sample_final$normalized_RSI <- normalize_feature(RSI)
 
-# Check for NA values at the start
-head(data_in_sample_final, 20)
 
-# First, confirm the length of shortMA and data_in_sample_final
-print(length(shortMA))
-print(nrow(data_in_sample_final))
-
-# If they are different, you need to align them. Assuming they are aligned, proceed:
-
-# Normalize and directly assign (this assumes shortMA covers the entire data range correctly)
-data_in_sample_final$normalized_shortMA <- normalize_feature(shortMA)
-
-# Do the same for longMA and RSI, ensuring they are properly aligned and normalized before assignment
-data_in_sample_final$normalized_longMA <- normalize_feature(longMA)
-data_in_sample_final$normalized_RSI <- normalize_feature(RSI)
-
-```
