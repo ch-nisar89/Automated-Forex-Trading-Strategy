@@ -394,9 +394,78 @@ print(paste("Final Balance:", final_balance))
 ```
 
 
-
-
 # Step 7: Model Development - NN
+# Fiting The LSTM Model
+```{r}
+# Step 1: Preparation of the dataset
+start_date <- as.Date("2017-01-01")
+end_date <- as.Date("2019-12-31")
+subset_data <- window(data_clean, start = start_date, end = end_date)
+price_data <- Cl(subset_data)
+scaled_data <- scale(price_data)
+
+# Define sequence length and features
+sequence_length <- 50
+features <- 1  # Assuming we're only working with one feature for simplicity
+
+# Prepare sequences
+data_length <- length(scaled_data)
+num_sequences <- data_length - sequence_length
+
+X <- array(dim = c(num_sequences, sequence_length, features))
+Y <- array(dim = c(num_sequences))
+
+for(i in 1:num_sequences) {
+  X[i,,] <- scaled_data[i:(i + sequence_length - 1),]
+  Y[i] <- scaled_data[i + sequence_length]
+}
+
+# Split into training and test sets
+train_size <- floor(0.8 * length(Y))
+X_train <- X[1:train_size,,]
+Y_train <- Y[1:train_size]
+X_test <- X[(train_size + 1):num_sequences,,]
+Y_test <- Y[(train_size + 1):num_sequences]
+
+X_train_reshaped <- array_reshape(X_train, c(nrow(X_train), sequence_length, features))
+X_test_reshaped <- array_reshape(X_test, c(nrow(X_test), sequence_length, features))
+
+
+# Step 3: Training the model
+history <- model %>% fit(
+  X_train_reshaped,
+  Y_train,
+  epochs = 100,
+  batch_size = 32,
+  validation_split = 0.2
+)
+
+
+# Evaluate the model on the test data
+evaluation <- model %>% evaluate(X_test_reshaped, Y_test)
+
+# Print the evaluation results
+print(evaluation)
+```
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 ## Normalizing Data
 ```{r}
 # Convert start_date and end_date to Date objects
@@ -467,58 +536,7 @@ summary(model)
 
 
 
-# Fiting The LSTM Model
-```{r}
-# Step 1: Preparation of the dataset
-start_date <- as.Date("2017-01-01")
-end_date <- as.Date("2019-12-31")
-subset_data <- window(data_clean, start = start_date, end = end_date)
-price_data <- Cl(subset_data)
-scaled_data <- scale(price_data)
 
-# Define sequence length and features
-sequence_length <- 50
-features <- 1  # Assuming we're only working with one feature for simplicity
-
-# Prepare sequences
-data_length <- length(scaled_data)
-num_sequences <- data_length - sequence_length
-
-X <- array(dim = c(num_sequences, sequence_length, features))
-Y <- array(dim = c(num_sequences))
-
-for(i in 1:num_sequences) {
-  X[i,,] <- scaled_data[i:(i + sequence_length - 1),]
-  Y[i] <- scaled_data[i + sequence_length]
-}
-
-# Split into training and test sets
-train_size <- floor(0.8 * length(Y))
-X_train <- X[1:train_size,,]
-Y_train <- Y[1:train_size]
-X_test <- X[(train_size + 1):num_sequences,,]
-Y_test <- Y[(train_size + 1):num_sequences]
-
-X_train_reshaped <- array_reshape(X_train, c(nrow(X_train), sequence_length, features))
-X_test_reshaped <- array_reshape(X_test, c(nrow(X_test), sequence_length, features))
-
-
-# Step 3: Training the model
-history <- model %>% fit(
-  X_train_reshaped,
-  Y_train,
-  epochs = 100,
-  batch_size = 32,
-  validation_split = 0.2
-)
-
-
-# Evaluate the model on the test data
-evaluation <- model %>% evaluate(X_test_reshaped, Y_test)
-
-# Print the evaluation results
-print(evaluation)
-```
 
 
 ```{r}
