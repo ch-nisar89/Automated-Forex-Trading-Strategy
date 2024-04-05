@@ -28,6 +28,8 @@ library(dplyr)
 library(ggplot2)
 library(reshape2)
 library(tidyr)
+
+
 ```
 
 # Step 2: Fetching the Historical Data
@@ -195,36 +197,56 @@ print(paste("Final Balance:", final_balance))
 
 ```
 
-
+# Step 5(a) : Visulaization - Cumulative Returns Over Time (Own Strategy vs. MA Crossover Benchmark)
 ```{r}
-library(ggplot2)
-library(xts)
-library(reshape2)
+# Calculate short-term and long-term SMAs for the crossover strategy
+shortSMA <- SMA(gbpusdPrices$Close, n=10)
+longSMA <- SMA(gbpusdPrices$Close, n=50)
 
-# Simulate benchmark returns for demonstration purposes
-set.seed(123)  # For reproducibility
-benchmarkReturns <- xts(rnorm(n = length(strategyReturns), mean = 0.0002, sd = 0.005), order.by = index(strategyReturns))
+# Generate buy (1) and sell (-1) signals based on the crossover of short and long SMAs
+maCrossoverSignals <- ifelse(shortSMA > longSMA, 1, ifelse(shortSMA < longSMA, -1, 0))
 
-# Calculate cumulative returns for both strategy and benchmark
-strategyCumReturns <- cumprod(1 + strategyReturns) - 1
-benchmarkCumReturns <- cumprod(1 + benchmarkReturns) - 1
+# Shift signals forward by one period
+maCrossoverSignals <- xts(tail(maCrossoverSignals, -1), order.by=index(maCrossoverSignals)[-1])
+# Append NA to the end of the xts object to account for the shift
+maCrossoverSignals <- rbind(maCrossoverSignals, xts(NA, order.by=last(index(maCrossoverSignals)) + 1))
 
-# Convert to data frame for ggplot
-cumReturnsDf <- data.frame(Date = index(strategyCumReturns), 
-                           Strategy = as.numeric(strategyCumReturns), 
-                           Benchmark = as.numeric(benchmarkCumReturns))
+# Calculate daily returns
+dailyReturns <- na.omit(diff(log(gbpusdPrices$Close)))
 
-# Melt the data frame to use in ggplot2
+# Align the daily returns with the signals
+maCrossoverStrategyReturns <- maCrossoverSignals * dailyReturns
+
+# Calculate cumulative returns for the MA crossover strategy
+maCrossoverBenchmarkCumReturns <- cumprod(1 + na.omit(maCrossoverStrategyReturns)) - 1
+
+# Assuming strategyCumReturns is an xts object containing the cumulative returns of your main trading strategy
+# Use merge to align the series based on their dates
+alignedCumReturns <- merge(strategyCumReturns, maCrossoverBenchmarkCumReturns, join = "inner")
+
+# Extract the aligned series into new variables
+strategyCumReturnsAligned <- alignedCumReturns[, 1]
+maCrossoverBenchmarkCumReturnsAligned <- alignedCumReturns[, 2]
+
+# Now both series are aligned, create the data frame for ggplot
+cumReturnsDf <- data.frame(Date = index(strategyCumReturnsAligned),
+                           Strategy = as.numeric(strategyCumReturnsAligned),
+                           "MA Crossover Benchmark" = as.numeric(maCrossoverBenchmarkCumReturnsAligned))
+
+# Melt the data frame for use in ggplot2
 cumReturnsMelted <- melt(cumReturnsDf, id.vars = "Date", variable.name = "Type", value.name = "CumulativeReturns")
 
-# Plot
-ggplot(cumReturnsMelted, aes(x = Date, y = CumulativeReturns, color = Type)) + 
-    geom_line() + 
+# Plot Cumulative Returns showing comparison
+ggplot(cumReturnsMelted, aes(x = Date, y = CumulativeReturns, color = Type)) +
+    geom_line() +
     theme_minimal() +
-    labs(title = "Cumulative Returns Over Time (GBP/USD Strategy)", y = "Cumulative Returns", x = "Date") +
+    labs(title = "Cumulative Returns Over Time (GBP/USD Strategy vs. MA Crossover Benchmark)", y = "Cumulative Returns", x = "Date") +
     theme(legend.title = element_blank())
+```
 
 
+# Step 5(b) : Visulaization - Drawdown Over Time 
+```{r}
 # Calculate equity curve and drawdowns
 strategyEquity <- cumprod(1 + strategyReturns)
 drawdowns <- strategyEquity / cummax(strategyEquity) - 1
@@ -242,69 +264,8 @@ ggplot(drawdownsDf, aes(x = Date, y = Drawdowns)) +
 
 ```
 
-```{r}
 
-library(TTR)  # For SMA (Simple Moving Average)
-library(xts)
-library(ggplot2)
-library(reshape2)
-
-# Assign the cleaned data to gbpusdPrices
-# Assuming 'data_clean' contains columns like 'GBPUSD=X.Adjusted' for adjusted close prices
-# Adjust the column name accordingly if it's different
-gbpusdPrices <- data_clean[,"Close"]  # Change "Adjusted" to the actual column name for adjusted close prices
-
-# Now, you can calculate the moving averages
-shortMA <- SMA(Cl(gbpusdPrices), n=10)
-longMA <- SMA(Cl(gbpusdPrices), n=50)
-
-# Generate signals
-signals <- ifelse(shortMA > longMA, 1, ifelse(shortMA < longMA, -1, 0))
-signals <- stats::lag(signals, -1)  # Move the series back by 1 to align signals for the next day
-
-
-# Calculate daily returns
-gbpusdReturns <- dailyReturn(gbpusdPrices)
-
-# Apply signals to returns
-benchmarkReturns <- gbpusdReturns * (signals == 1)
-
-# Now, integrate this benchmark into your previous cumulative returns plot
-
-# Calculate cumulative returns for both strategy and benchmark
-strategyCumReturns <- cumprod(1 + strategyReturns) - 1
-benchmarkCumReturns <- cumprod(1 + benchmarkReturns) - 1
-
-commonStartDate <- max(min(index(strategyCumReturns)), min(index(benchmarkCumReturns)))
-commonEndDate <- min(max(index(strategyCumReturns)), max(index(benchmarkCumReturns)))
-
-strategyCumReturnsAligned <- strategyCumReturns[commonStartDate:commonEndDate]
-benchmarkCumReturnsAligned <- benchmarkCumReturns[commonStartDate:commonEndDate]
-
-
-# Convert to data frame for ggplot
-cumReturnsDf <- data.frame(Date = index(strategyCumReturns),
-                           Strategy = as.numeric(strategyCumReturns),
-                           "MA Benchmark" = as.numeric(benchmarkCumReturns))
-
-# Melt the data frame to use in ggplot2
-cumReturnsMelted <- melt(cumReturnsDf, id.vars = "Date", variable.name = "Type", value.name = "CumulativeReturns")
-
-# Plot Cumulative Returns
-ggplot(cumReturnsMelted, aes(x = Date, y = CumulativeReturns, color = Type)) +
-    geom_line() +
-    theme_minimal() +
-    labs(title = "Cumulative Returns Over Time (GBP/USD Strategy vs. MA Benchmark)", y = "Cumulative Returns", x = "Date") +
-    theme(legend.title = element_blank())
-
-```
-
-
-
-
-
-
-# Step 5: Out-of-Sample Backtesting
+# Step 6: Out-of-Sample Backtesting
 ```{r}
  # Initial Fixed Deposit
 initial_deposit <- 10000  # 10,000 GBP
@@ -434,7 +395,7 @@ print(paste("Final Balance:", final_balance))
 
 
 
-# Step 4: Indicators Calculations and Generating Signals - Moving Averages
+# Extra Strat: Indicators Calculations and Generating Signals - Moving Averages
 ```{r}
 # Calculate Moving Averages
 shortMA <- SMA(Cl(data_clean), n=10)  # 10-day short-term moving average
@@ -508,7 +469,7 @@ print(paste("Strategy Sharpe Ratio:", sharpeRatio))
 print(paste("Buy-and-Hold Sharpe Ratio:", buyAndHoldSharpeRatio))
 ```
 
-# Step 4: Indicators Calculations and Generating Signals - Moving Averages, RSI and Risk Management as %
+# Extra Strat: Indicators Calculations and Generating Signals - Moving Averages, RSI and Risk Management as %
 ```{r}
 # Calculate Moving Averages
 shortMA <- SMA(Cl(data_clean), n=10)  # 10-day short-term moving average
