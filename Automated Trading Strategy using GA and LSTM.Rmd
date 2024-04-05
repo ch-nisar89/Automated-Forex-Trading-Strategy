@@ -8,7 +8,7 @@ output: pdf_document
 
 # Step 1: Load necessary packages
 ```{r}
-necessary_packages <- c("GA", "quantmod", "TTR", "xts", "zoo", "PerformanceAnalytics", "dplyr", "reshape2", "tidyr", "ggplot2")
+necessary_packages <- c("GA", "quantmod", "TTR", "xts", "zoo", "PerformanceAnalytics", "dplyr", "reshape2", "tidyr", "ggplot2", "neuralnet", "rnn", "keras", "tensorflow")
 
 # Loop through each package to check if it's installed; install it if it's not
 for(package in necessary_packages) {
@@ -16,6 +16,7 @@ for(package in necessary_packages) {
     install.packages(package)
   }
 }
+
 
 # Load the packages into the session
 library(GA)
@@ -28,7 +29,10 @@ library(dplyr)
 library(ggplot2)
 library(reshape2)
 library(tidyr)
-
+library(neuralnet)
+library(rnn)
+library(keras)
+tensorflow::install_tensorflow()
 
 ```
 
@@ -44,8 +48,6 @@ print(paste("Number of days fetched:", num_days))
 sum(is.na(data))  # Checking for missing values
 
 ```
-
-
 # Step 3: Cleaning the Data
 ```{r}
 # Prepare the data by interpolating missing values linearly
@@ -194,14 +196,13 @@ print(paste("Buy-and-Hold Sharpe Ratio:", buyAndHoldSharpeRatio))
 print(paste("Total Profit/Loss:", profit_or_loss))
 print(paste("Final Balance:", final_balance))
 
-
 ```
 
 # Step 5(a) : Visulaization - Cumulative Returns Over Time (Own Strategy vs. MA Crossover Benchmark)
 ```{r}
 # Calculate short-term and long-term SMAs for the crossover strategy
-shortSMA <- SMA(gbpusdPrices$Close, n=10)
-longSMA <- SMA(gbpusdPrices$Close, n=50)
+shortSMA <- SMA(data_clean$Close, n=10)
+longSMA <- SMA(data_clean$Close,, n=50)
 
 # Generate buy (1) and sell (-1) signals based on the crossover of short and long SMAs
 maCrossoverSignals <- ifelse(shortSMA > longSMA, 1, ifelse(shortSMA < longSMA, -1, 0))
@@ -212,7 +213,7 @@ maCrossoverSignals <- xts(tail(maCrossoverSignals, -1), order.by=index(maCrossov
 maCrossoverSignals <- rbind(maCrossoverSignals, xts(NA, order.by=last(index(maCrossoverSignals)) + 1))
 
 # Calculate daily returns
-dailyReturns <- na.omit(diff(log(gbpusdPrices$Close)))
+dailyReturns <- na.omit(diff(log(data_clean$Close)))
 
 # Align the daily returns with the signals
 maCrossoverStrategyReturns <- maCrossoverSignals * dailyReturns
@@ -222,7 +223,7 @@ maCrossoverBenchmarkCumReturns <- cumprod(1 + na.omit(maCrossoverStrategyReturns
 
 # Assuming strategyCumReturns is an xts object containing the cumulative returns of your main trading strategy
 # Use merge to align the series based on their dates
-alignedCumReturns <- merge(strategyCumReturns, maCrossoverBenchmarkCumReturns, join = "inner")
+alignedCumReturns <- merge(cumReturns, maCrossoverBenchmarkCumReturns, join = "inner")
 
 # Extract the aligned series into new variables
 strategyCumReturnsAligned <- alignedCumReturns[, 1]
@@ -242,6 +243,7 @@ ggplot(cumReturnsMelted, aes(x = Date, y = CumulativeReturns, color = Type)) +
     theme_minimal() +
     labs(title = "Cumulative Returns Over Time (GBP/USD Strategy vs. MA Crossover Benchmark)", y = "Cumulative Returns", x = "Date") +
     theme(legend.title = element_blank())
+
 ```
 
 
@@ -394,179 +396,309 @@ print(paste("Final Balance:", final_balance))
 
 
 
-
-# Extra Strat: Indicators Calculations and Generating Signals - Moving Averages
+# Step 7: Model Development - NN
+## Normalizing Data
 ```{r}
-# Calculate Moving Averages
-shortMA <- SMA(Cl(data_clean), n=10)  # 10-day short-term moving average
-longMA <- SMA(Cl(data_clean), n=50)   # 50-day long-term moving average
+# Convert start_date and end_date to Date objects
+start_date <- as.Date("2017-01-01")
+end_date <- as.Date("2019-12-31")
 
+# Subset the data
+subset_data <- window(data_clean, start = start_date, end = end_date)
 
-# Generate Trading Signals
-signals <- ifelse(shortMA > longMA, 1, ifelse(shortMA < longMA, -1, 0))
+# Extract closing prices from the subset data
+price_data <- Cl(subset_data)
 
-# Align signals with data
-signals_xts <- xts(signals, order.by=index(data_clean))
+# Normalize the data
+scaled_data <- scale(price_data)
 
+# Define sequence length and features
+sequence_length <- 50  # Number of time steps to look back
+features <- 1  # Only considering closing prices as a feature for now
 
+# Calculate the length of price_data
+price_data_length <- length(price_data)
 
-# Remove the first observation from coredata to match the shortened index length
-shifted_signals <- xts(coredata(signals_xts)[-1, ], order.by=index(signals_xts)[-1])
+# Create sequences of data
+X <- array(0, dim = c(price_data_length - sequence_length + 1, sequence_length, features))
+for (i in 1:(price_data_length - sequence_length + 1)) {
+  X[i,,] <- scaled_data[i:(i + sequence_length - 1)]
+}
 
-# Calculate Returns
-daily_returns <- dailyReturn(Cl(data_clean))
+# Create target variable
+Y <- scaled_data[(sequence_length + 1):price_data_length]
 
-# Ensure the daily_returns start from the second day to align with shifted_signals
-aligned_returns <- daily_returns[-1]
+# Calculate train_size
+train_size <- floor(0.8 * length(Y))
 
-# Calculate strategy returns by multiplying the shifted signals with aligned returns
-strategyReturns <- shifted_signals * aligned_returns
-
-# Handling NA values that might result from the shift
-strategyReturns <- na.omit(strategyReturns)
-
-# Calculate Cumulative Returns
-cumReturns <- cumprod(1 + strategyReturns) - 1
-
-# Extract Total Returns
-totalReturns <- as.numeric(last(cumReturns))
-
-# Calculate Annual Returns based on the total returns and number of trading days
-num_days <- nrow(data_clean)  # Total number of days in the dataset
-annualReturns <- (1 + totalReturns) ^ (365 / num_days) - 1
-
-
-
-# Correctly access the last value for total returns
-buyAndHoldReturns <- dailyReturn(Cl(data_clean))
-buyAndHoldCumReturns <- cumprod(1 + buyAndHoldReturns) - 1
-buyAndHoldTotalReturns <- as.numeric(xts::last(buyAndHoldCumReturns, 1))
-
-# Number of days for annualization
-num_days <- nrow(data_clean)
-
-# Calculate annual returns assuming total returns are correctly computed
-annualReturns <- (1 + totalReturns) ^ (365 / num_days) - 1
-buyAndHoldAnnualReturns <- (1 + buyAndHoldTotalReturns) ^ (365 / num_days) - 1
-
-# Calculate max drawdown and Sharpe ratio
-maxDrawdownValue <- maxDrawdown(strategyReturns)
-buyAndHoldMaxDrawdownValue <- maxDrawdown(buyAndHoldReturns)
-
-# Calculate Sharpe ratio
-sharpeRatio <- SharpeRatio.annualized(strategyReturns, Rf = 0, scale = 252)
-buyAndHoldSharpeRatio <- SharpeRatio.annualized(buyAndHoldReturns, Rf = 0, scale = 252)
-
-
-# Print metrics
-print(paste("Strategy Total Returns:", as.numeric(totalReturns)))
-print(paste("Strategy Annual Returns:", annualReturns))
-print(paste("Buy-and-Hold Total Returns:", as.numeric(buyAndHoldTotalReturns)))
-print(paste("Buy-and-Hold Annual Returns:", buyAndHoldAnnualReturns))
-print(paste("Strategy Maximum Drawdown:", maxDrawdown(strategyReturns)))
-print(paste("Buy-and-Hold Maximum Drawdown:", maxDrawdown(buyAndHoldReturns)))
-print(paste("Strategy Sharpe Ratio:", sharpeRatio))
-print(paste("Buy-and-Hold Sharpe Ratio:", buyAndHoldSharpeRatio))
+# Split data into training and testing sets
+X_train <- X[1:train_size,,]
+Y_train <- Y[1:train_size]
+X_test <- X[(train_size + 1):(price_data_length - sequence_length + 1),,]
 ```
 
-# Extra Strat: Indicators Calculations and Generating Signals - Moving Averages, RSI and Risk Management as %
+
+
+# Preparing the Data for Keras
 ```{r}
-# Calculate Moving Averages
-shortMA <- SMA(Cl(data_clean), n=10)  # 10-day short-term moving average
-longMA <- SMA(Cl(data_clean), n=50)   # 50-day long-term moving average
+# Reshape data for LSTM input
+X_train_reshaped <- array_reshape(X_train, c(nrow(X_train), sequence_length, features))
+X_test_reshaped <- array_reshape(X_test, c(nrow(X_test), sequence_length, features))
+```
 
-# Calculate RSI
-rsi <- RSI(Cl(data_clean), n=14)  # 14-day RSI for overbought/oversold conditions
 
-# Generate Trading Signals with RSI condition
-signals <- ifelse(shortMA > longMA & rsi > 30 & rsi < 70, 1, 
-                  ifelse(shortMA < longMA & rsi > 30 & rsi < 70, -1, 0))
+# Define the LSTM Model
+```{r}
+# Define model architecture
+model <- keras_model_sequential() %>%
+  layer_lstm(units = 50, input_shape = c(sequence_length, features), return_sequences = FALSE) %>%
+  layer_dense(units = 1)
 
-# Align signals with data
-signals_xts <- xts(signals, order.by = index(data_clean))
+# Compile the model
+model %>% compile(
+  loss = 'mean_squared_error',
+  optimizer = optimizer_adam(),
+  metrics = c('mean_absolute_error')
+)
 
-# Shifted signals for next day's execution
-shifted_signals <- xts(coredata(signals_xts)[-1, ], order.by = index(signals_xts)[-1])
+# Summary of the model
+summary(model)
+```
 
-# Calculate Returns
-daily_returns <- dailyReturn(Cl(data_clean))
-aligned_returns <- daily_returns[-1]  # To align with shifted_signals
 
-# Initialize adjusted returns vector
-adjusted_returns <- aligned_returns
 
-# Define SL and TP levels (as fixed percentage)
-sl_percentage <- -0.02  # e.g., -2% for SL
-tp_percentage <- 0.03   # e.g., 3% for TP
+# Fiting The LSTM Model
+```{r}
+# Step 1: Preparation of the dataset
+start_date <- as.Date("2017-01-01")
+end_date <- as.Date("2019-12-31")
+subset_data <- window(data_clean, start = start_date, end = end_date)
+price_data <- Cl(subset_data)
+scaled_data <- scale(price_data)
 
-# Check for missing values and align data
-shifted_signals <- xts(coredata(signals_xts)[-1], order.by = index(signals_xts)[-length(signals_xts)])
-adjusted_returns <- daily_returns[-1]
-min_length <- min(length(shifted_signals), length(adjusted_returns))
-shifted_signals_aligned <- shifted_signals[1:min_length]
-adjusted_returns_aligned <- adjusted_returns[1:min_length]
+# Define sequence length and features
+sequence_length <- 50
+features <- 1  # Assuming we're only working with one feature for simplicity
 
-# Apply SL/TP logic to adjust returns based on the next day's movement
-for(i in 1:length(adjusted_returns_aligned)) {
-  # Buy signals logic with SL/TP conditions
-  if (!is.na(shifted_signals_aligned[i])) {
-    if (shifted_signals_aligned[i] == 1) {
-      if (adjusted_returns_aligned[i] < sl_percentage) {
-        adjusted_returns_aligned[i] <- sl_percentage
-      } else if (adjusted_returns_aligned[i] > tp_percentage) {
-        adjusted_returns_aligned[i] <- tp_percentage
-      }
-    }
-    # Sell signals logic (mirrored with appropriate conditions if applicable)
-    if (shifted_signals_aligned[i] == -1) {
-      if (adjusted_returns_aligned[i] > -sl_percentage) {  # Adjusting SL condition for sell signals
-        adjusted_returns_aligned[i] <- -sl_percentage
-      } else if (adjusted_returns_aligned[i] < -tp_percentage) {  # Adjusting TP condition for sell signals
-        adjusted_returns_aligned[i] <- -tp_percentage
-      }
-    }
-  }
+# Prepare sequences
+data_length <- length(scaled_data)
+num_sequences <- data_length - sequence_length
+
+X <- array(dim = c(num_sequences, sequence_length, features))
+Y <- array(dim = c(num_sequences))
+
+for(i in 1:num_sequences) {
+  X[i,,] <- scaled_data[i:(i + sequence_length - 1),]
+  Y[i] <- scaled_data[i + sequence_length]
+}
+
+# Split into training and test sets
+train_size <- floor(0.8 * length(Y))
+X_train <- X[1:train_size,,]
+Y_train <- Y[1:train_size]
+X_test <- X[(train_size + 1):num_sequences,,]
+Y_test <- Y[(train_size + 1):num_sequences]
+
+X_train_reshaped <- array_reshape(X_train, c(nrow(X_train), sequence_length, features))
+X_test_reshaped <- array_reshape(X_test, c(nrow(X_test), sequence_length, features))
+
+
+# Step 3: Training the model
+history <- model %>% fit(
+  X_train_reshaped,
+  Y_train,
+  epochs = 100,
+  batch_size = 32,
+  validation_split = 0.2
+)
+
+
+# Evaluate the model on the test data
+evaluation <- model %>% evaluate(X_test_reshaped, Y_test)
+
+# Print the evaluation results
+print(evaluation)
+```
+
+
+```{r}
+# Define start and end dates for the subset
+start_date <- as.Date("2017-01-01")
+end_date <- as.Date("2019-12-31")
+
+# Now, subset the dataframe based on the dates using dplyr::filter to avoid any naming conflict
+df_subset <- df %>%
+  dplyr::filter(date >= start_date & date <= end_date)
+
+# Assuming 'df_subset' now contains the relevant 'close' prices within the specified dates
+
+# Normalize the closing prices (scaled_data)
+scaled_data <- scale(df_subset$close)
+
+# Define the length of the input sequences
+sequence_length <- 50
+split_ratio <- 0.8
+
+# Create sequences and targets
+num_sequences <- length(scaled_data) - sequence_length
+X <- array(dim = c(num_sequences, sequence_length, 1))
+Y <- numeric(num_sequences)
+
+for (i in 1:num_sequences) {
+  X[i, , 1] <- scaled_data[i:(i + sequence_length - 1),]
+  Y[i] <- scaled_data[i + sequence_length,]
+}
+
+# Split the data into training and testing sets
+train_size <- floor(split_ratio * num_sequences)
+X_train <- X[1:train_size, , ]
+Y_train <- Y[1:train_size]
+X_test <- X[(train_size + 1):num_sequences, , ]
+Y_test <- Y[(train_size + 1):num_sequences]
+
+# Define and compile the LSTM model (ensure keras and tensorflow are configured)
+model <- keras_model_sequential() %>%
+  layer_lstm(units = 50, input_shape = c(sequence_length, 1)) %>%
+  layer_dense(units = 1)
+
+model %>% compile(
+  optimizer = 'adam',
+  loss = 'mean_squared_error',
+  metrics = 'mean_absolute_error'
+)
+
+# Fit the model
+history <- model %>% fit(
+  X_train, Y_train,
+  epochs = 100,
+  batch_size = 32,
+  validation_split = 0.2
+)
+
+# Evaluate the model on the test set
+evaluation <- model %>% evaluate(X_test, Y_test)
+print(evaluation)
+```
+
+```{r}
+plot(history$metrics$val_loss, type = 'l', col = 'red', ylim = c(min(c(history$metrics$loss, history$metrics$val_loss)), max(c(history$metrics$loss, history$metrics$val_loss))), xlab = "Epochs", ylab = "Loss", main = "Training vs Validation Loss")
+lines(history$metrics$loss, type = 'l', col = 'blue')
+legend("topright", legend=c("Validation Loss", "Training Loss"), col=c("red", "blue"), lty=1)
+
+plot(history$metrics$val_mean_absolute_error, type = 'l', col = 'red', ylim = c(min(c(history$metrics$mean_absolute_error, history$metrics$val_mean_absolute_error)), max(c(history$metrics$mean_absolute_error, history$metrics$val_mean_absolute_error))), xlab = "Epochs", ylab = "MAE", main = "Training vs Validation MAE")
+lines(history$metrics$mean_absolute_error, type = 'l', col = 'blue')
+legend("topright", legend=c("Validation MAE", "Training MAE"), col=c("red", "blue"), lty=1)
+```
+
+```{r}
+# Extract final training metrics
+final_train_loss <- history$metrics$loss[length(history$metrics$loss)]
+final_train_mae <- history$metrics$mean_absolute_error[length(history$metrics$mean_absolute_error)]
+
+# Extract final validation metrics
+final_val_loss <- history$metrics$val_loss[length(history$metrics$val_loss)]
+final_val_mae <- history$metrics$val_mean_absolute_error[length(history$metrics$val_mean_absolute_error)]
+
+# Print training and validation metrics
+cat("Final Training Loss:", final_train_loss, "\n")
+cat("Final Training MAE:", final_train_mae, "\n")
+cat("Final Validation Loss:", final_val_loss, "\n")
+cat("Final Validation MAE:", final_val_mae, "\n")
+```
+```{r}
+# Assuming 'evaluation' contains test metrics
+test_loss <- evaluation$loss
+test_mae <- evaluation$mean_absolute_error
+
+# Print test metrics
+cat("Test Loss:", test_loss, "\n")
+cat("Test MAE:", test_mae, "\n")
+
+# Comparison
+cat("\nComparison:\n")
+cat("Training vs. Test Loss Difference:", abs(final_train_loss - test_loss), "\n")
+cat("Training vs. Test MAE Difference:", abs(final_train_mae - test_mae), "\n")
+cat("Validation vs. Test Loss Difference:", abs(final_val_loss - test_loss), "\n")
+cat("Validation vs. Test MAE Difference:", abs(final_val_mae - test_mae), "\n")
+```
+
+
+
+
+# Step 7: Model Development - NN
+## Selecting Data Subset to Ease out Computation
+```{r}
+# Example calculations for shortMA, longMA, and RSI, assuming 'data_in_sample' is an xts object
+shortMA <- SMA(Cl(data_in_sample), n=20)  # Short moving average
+longMA <- SMA(Cl(data_in_sample), n=50)   # Long moving average
+RSI <- RSI(Cl(data_in_sample), n=14)      # Relative Strength Index
+
+# Verify they are xts objects
+print(is.xts(shortMA))
+print(is.xts(longMA))
+print(is.xts(RSI))
+
+# If they are xts objects, proceed with normalization
+if(is.xts(shortMA) & is.xts(longMA) & is.xts(RSI)) {
+  data_in_sample_final$norm_shortMA <- as.xts(normalize_feature(shortMA), order.by = index(data_in_sample_final))
+  data_in_sample_final$norm_longMA <- as.xts(normalize_feature(longMA), order.by = index(data_in_sample_final))
+  data_in_sample_final$norm_RSI <- as.xts(normalize_feature(RSI), order.by = index(data_in_sample_final))
+} else {
+  stop("One of shortMA, longMA, or RSI is not an xts object.")
 }
 
 
 
-# Calculate strategy returns by multiplying the shifted signals with adjusted returns
-strategyReturns <- shifted_signals_aligned * adjusted_returns_aligned
-strategyReturns <- na.omit(strategyReturns)  # Handling NA values
-
-# Calculate Cumulative Returns
-cumReturns <- cumprod(1 + strategyReturns) - 1
-
-# Extract Total Returns
-totalReturns <- as.numeric(last(cumReturns))
-
-# Calculate Annual Returns based on the total returns and number of trading days
-annualReturns <- (1 + totalReturns) ^ (365 / num_days) - 1
+# Normalize Features for Neural Network
+normalize_feature <- function(feature) {
+  (feature - min(feature, na.rm = TRUE)) / (max(feature, na.rm = TRUE) - min(feature, na.rm = TRUE))
+}
 
 
+# Normalize the closing prices
+norm_close <- normalize_feature(Cl(data_in_sample))
 
-# Calculate max drawdown and Sharpe ratio
-maxDrawdownValue <- maxDrawdown(strategyReturns)
-buyAndHoldMaxDrawdownValue <- maxDrawdown(buyAndHoldReturns)
+# Create an xts object for the normalized close prices using the same index as data_in_sample
+norm_close_xts <- xts(norm_close, order.by = index(data_in_sample))
 
-# Calculate Sharpe ratio
-sharpeRatio <- SharpeRatio.annualized(strategyReturns, Rf = 0, scale = 252)
-buyAndHoldSharpeRatio <- SharpeRatio.annualized(buyAndHoldReturns, Rf = 0, scale = 252)
+# Merge this normalized data back into the data_in_sample xts object
+# This method ensures alignment and avoids the mismatch error
+data_in_sample <- merge(data_in_sample, norm_close_xts, join = "left")
 
-# Print Metrics
-print(paste("Enhanced Strategy Total Returns:", totalReturns))
-print(paste("Enhanced Strategy Annual Returns:", annualReturns))
-print(paste("Buy-and-Hold Total Returns:", as.numeric(buyAndHoldTotalReturns)))
-print(paste("Buy-and-Hold Annual Returns:", buyAndHoldAnnualReturns))
-print(paste("Strategy Maximum Drawdown:", maxDrawdown(strategyReturns)))
-print(paste("Buy-and-Hold Maximum Drawdown:", maxDrawdown(buyAndHoldReturns)))
-print(paste("Strategy Sharpe Ratio:", sharpeRatio))
-print(paste("Buy-and-Hold Sharpe Ratio:", buyAndHoldSharpeRatio))
+# Rename the newly added column to "norm_close" to ensure clarity
+colnames(data_in_sample)[ncol(data_in_sample)] <- "norm_close"
 
+
+# Selectively keeping the essential columns to avoid duplication
+data_in_sample_final <- data_in_sample[, c("Open", "High", "Low", "Close", "Volume", "Adjusted", "norm_close")]
+
+data_in_sample_final$normalized_shortMA <- data_in_sample$normalized_shortMA 
+data_in_sample_final$normalized_longMA <- data_in_sample$normalized_longMA   
+data_in_sample_final$normalized_RSI <- data_in_sample$normalized_RSI        
+
+# Check the structure to ensure it's as intended without duplicated information
+head(data_in_sample_final, 20)
+
+
+# Normalize
+data_in_sample_final$normalized_shortMA <- normalize_feature(shortMA)
+data_in_sample_final$normalized_longMA <- normalize_feature(longMA)
+data_in_sample_final$normalized_RSI <- normalize_feature(RSI)
+
+# Check for NA values at the start
+head(data_in_sample_final, 20)
+
+# First, confirm the length of shortMA and data_in_sample_final
+print(length(shortMA))
+print(nrow(data_in_sample_final))
+
+# If they are different, you need to align them. Assuming they are aligned, proceed:
+
+# Normalize and directly assign (this assumes shortMA covers the entire data range correctly)
+data_in_sample_final$normalized_shortMA <- normalize_feature(shortMA)
+
+# Do the same for longMA and RSI, ensuring they are properly aligned and normalized before assignment
+data_in_sample_final$normalized_longMA <- normalize_feature(longMA)
+data_in_sample_final$normalized_RSI <- normalize_feature(RSI)
 
 ```
-
-
-
-
-
