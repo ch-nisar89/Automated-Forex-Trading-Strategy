@@ -103,9 +103,11 @@ rsi <- RSI(Cl(data_in_sample), n=14)  # 14-days RSI for overbought/oversold cond
 # Generating Trading Signals with RSI condition
 signals <- ifelse(shortMA > longMA & rsi > 30 & rsi < 70, 1, 
                   ifelse(shortMA < longMA & rsi > 30 & rsi < 70, -1, 0))
+
 # Risk Managemnet - Defining SL and TP levels (as fixed pip values)
 sl_pips <- 30  # Stop-loss in pips
 tp_pips <- 60  # Take-profit in pips
+
 ``` 
 
 ### Part 3(b): Model Development - NN
@@ -128,6 +130,9 @@ data_train <- window(data_clean, start = train_start_date, end = train_end_date)
 price_data_train <- Cl(data_train)
 scaled_data_train <- scale(price_data_train)
 
+# Checking length
+cat("Length of X_train Sequences:", dim(X_train)[1], "\n")
+
 # Validation Data (2018)
 validation_start_date <- as.Date("2018-01-01")
 validation_end_date <- as.Date("2018-12-31")
@@ -135,6 +140,7 @@ data_validation <- window(data_clean, start = validation_start_date, end = valid
 price_data_validation <- Cl(data_validation)
 # Scale validation data using training data parameters
 scaled_data_validation <- scale(price_data_validation, center = attr(scaled_data_train, "scaled:center"), scale = attr(scaled_data_train, "scaled:scale"))
+
 
 # Test Data (2019 Q1)
 test_start_date <- as.Date("2019-01-01")
@@ -174,6 +180,8 @@ Y_validation <- sequences_validation$Y
 sequences_test <- prepare_sequences(scaled_data_test, sequence_length)
 X_test <- sequences_test$X
 Y_test <- sequences_test$Y
+
+
 ```
 
 #### Defining the LSTM model architecture and it's Trianing 
@@ -311,54 +319,8 @@ cat("Optimized Model Loss: ", optimized_evaluation[[1]], " - MAE: ", optimized_e
 ```
 
 
-```{r}
-# Prepare in-sample sequences similar to how you prepared training and testing data
-sequences_in_sample <- prepare_sequences(scaled_data_train, sequence_length)
-X_in_sample_reshaped <- sequences_in_sample$X
 
-# Making predictions with the optimized model
-predictions <- optimized_model %>% predict(X_in_sample_reshaped)
-
-# Inverse scaling the predictions
-predictions_inversed <- predictions * attr(scaled_data_train, "scaled:scale") + attr(scaled_data_train, "scaled:center")
-
-# Shift predictions_inversed to align with the day for which the signal would be generated
-shifted_predictions <- c(predictions_inversed[-1], NA)
-
-# Use closing prices directly from data_in_sample, ensuring it's properly aligned and has the correct length
-# Assuming data_in_sample is an xts object, ensure it matches shifted_predictions in timing and length
-data_in_sample_cl <- Cl(data_in_sample)[1:(length(shifted_predictions))]
-
-# Generate new signals based on shifted predictions compared to current closing prices
-signals_based_on_predictions <- ifelse(shifted_predictions > data_in_sample_cl, 1,
-                                       ifelse(shifted_predictions < data_in_sample_cl, -1, 0))
-
-# Assuming you have an existing 'signals' vector that matches in timing and length
-# Combine the original signals with the new signals
-refined_signals <- ifelse(signals == signals_based_on_predictions, signals, 0)
-
-
-# Mock-up 'calculate_returns' function. Replace this with your actual logic
-calculate_returns <- function(signals, data, sl_pips, tp_pips, transaction_cost_pct) {
-  # Mock-up calculation logic, replace with your actual return calculation
-  returns <- ifelse(signals == 1, tp_pips/10000 - transaction_cost_pct, 
-                    ifelse(signals == -1, -sl_pips/10000 - transaction_cost_pct, 0))
-  cumReturns <- cumprod(1 + returns) - 1
-  return(cumReturns)
-}
-
-# Calculating refined strategy returns using the refined signals
-refined_strategyReturns <- calculate_returns(refined_signals, Cl(data_in_sample), sl_pips = 30, tp_pips = 60, transaction_cost_pct = 0.001)
-
-# Calculating cumulative returns, annual returns, and other metrics
-cumReturns_refined <- cumprod(1 + refined_strategyReturns) - 1
-# Continue with other metrics calculation as needed
-
-```
-
-
-
-# Part 4: Performance Overview (Training Dat) - Trading Strategy and LSTM Model
+# Part 4: Performance Overview (Training Data) - Trading Strategy and LSTM Model
 ### Part 4(a): Calculating Performance Metrices for Trading Strategy 
 ```{r}
 # Initial Fixed Deposit
@@ -412,7 +374,7 @@ for (i in 1:length(adjusted_returns_aligned)) {
 }
 ```
 
-### Part 4(a): Using Buy and Hold as a Benchmark for Comparison
+### Part 4(b): Using Buy and Hold as a Benchmark for Comparison
 ```{r}
 # Calculating strategy returns by multiplying the shifted signals with adjusted returns
 strategyReturns <- shifted_signals_aligned * adjusted_returns_aligned
@@ -555,8 +517,6 @@ cat("Final Validation Loss:", final_val_loss, "\n")
 cat("Final Training MAE:", final_train_mae, "\n")
 cat("Final Validation MAE:", final_val_mae, "\n")
 ```
-
-
 # Part (5): Backtesting and Model Performance (Test Data)
 ### Part (5a): Out of Sample Backtesting for Trading Strategy
 ```{r}
@@ -680,14 +640,149 @@ cat("Test MAE:", test_mae, "\n")
 
 
 
+# LSTM into Trading Strategy 
+```{r}
+# Generate predictions on the in-sample data (for trading signal generation)
+lstm_predictions_in_sample <- optimized_model %>% predict(X_train)
+# Convert predictions to binary signals; this threshold can be optimized further
+lstm_signals_in_sample <- ifelse(lstm_predictions_in_sample > 0.5, 1, -1)
+
+length_original_signals <- length(signals)
+length_lstm_signals <- length(lstm_predictions_in_sample)
+cat("Length of Original Signals:", length_original_signals, "\n")
+cat("Length of LSTM Signals:", length_lstm_signals, "\n")
+
+
+# Calculate the starting index for trimming the original signals
+start_index <- length_original_signals - length_lstm_signals + 1
+
+# Trim the original signals to match the length of LSTM signals
+adjusted_signals <- signals[start_index:length_original_signals]
+
+# Verify lengths match now
+cat("Length of Adjusted Original Signals: ", length(adjusted_signals), "\n")
+
+# Now, enhance your existing trading signals with LSTM signals
+# Example: Combine LSTM signals with RSI and MA crossover signals for a more robust strategy
+final_signals <- ifelse(lstm_signals_in_sample == 1 & adjusted_signals == 1, 1, 
+                        ifelse(lstm_signals_in_sample == -1 | adjusted_signals == -1, -1, 0))
+
+
+```
+
+# without GA
+```{r}
+# Generate predictions on the in-sample data (for trading signal generation)
+lstm_predictions_in_sample <- optimized_model %>% predict(X_train)
+# Convert predictions to binary signals; this threshold can be optimized further
+lstm_signals_in_sample <- ifelse(lstm_predictions_in_sample > 0.5, 1, -1)
+
+# Calculate the starting index for trimming the original signals
+start_index <- length_original_signals - length_lstm_signals + 1
+
+# Trim the original signals to match the length of LSTM signals
+adjusted_signals <- signals[start_index:length_original_signals]
+
+# Verify lengths match now
+cat("Length of Adjusted Original Signals: ", length(adjusted_signals), "\n")
+
+# Now, enhance your existing trading signals with LSTM signals
+# Example: Combine LSTM signals with RSI and MA crossover signals for a more robust strategy
+final_signals <- ifelse(lstm_signals_in_sample == 1 & adjusted_signals == 1, 1, 
+                        ifelse(lstm_signals_in_sample == -1 | adjusted_signals == -1, -1, 0))
+
+
+```
 
 
 
 
+# Trial Code not used
+```{r}
+# Prepare in-sample sequences similar to how you prepared training and testing data
+sequences_in_sample <- prepare_sequences(scaled_data_train, sequence_length)
+X_in_sample_reshaped <- sequences_in_sample$X
+
+# Making predictions with the optimized model
+predictions <- optimized_model %>% predict(X_in_sample_reshaped)
+
+# Inverse scaling the predictions
+predictions_inversed <- predictions * attr(scaled_data_train, "scaled:scale") + attr(scaled_data_train, "scaled:center")
+
+# Shift predictions_inversed to align with the day for which the signal would be generated
+shifted_predictions <- c(predictions_inversed[-1], NA)
+
+# Use closing prices directly from data_in_sample, ensuring it's properly aligned and has the correct length
+# Assuming data_in_sample is an xts object, ensure it matches shifted_predictions in timing and length
+data_in_sample_cl <- Cl(data_in_sample)[1:(length(shifted_predictions))]
+
+# Generate new signals based on shifted predictions compared to current closing prices
+signals_based_on_predictions <- ifelse(shifted_predictions > data_in_sample_cl, 1,
+                                       ifelse(shifted_predictions < data_in_sample_cl, -1, 0))
+
+# Assuming you have an existing 'signals' vector that matches in timing and length
+# Combine the original signals with the new signals
+refined_signals <- ifelse(signals == signals_based_on_predictions, signals, 0)
+
+
+# Mock-up 'calculate_returns' function. Replace this with your actual logic
+calculate_returns <- function(signals, data, sl_pips, tp_pips, transaction_cost_pct) {
+  # Mock-up calculation logic, replace with your actual return calculation
+  returns <- ifelse(signals == 1, tp_pips/10000 - transaction_cost_pct, 
+                    ifelse(signals == -1, -sl_pips/10000 - transaction_cost_pct, 0))
+  cumReturns <- cumprod(1 + returns) - 1
+  return(cumReturns)
+}
+
+# Calculating refined strategy returns using the refined signals
+refined_strategyReturns <- calculate_returns(refined_signals, Cl(data_in_sample), sl_pips = 30, tp_pips = 60, transaction_cost_pct = 0.001)
+
+# Calculating cumulative returns, annual returns, and other metrics
+cumReturns_refined <- cumprod(1 + refined_strategyReturns) - 1
+# Continue with other metrics calculation as needed
+
+```
 
 
 
 
+### Part 4(f): Enhanced Performance Metrices for Trading Strategy after Incorporating LSTM
+```{r}
 
+# Shift signals for next day execution using xts's lag function
+shifted_signals_lstm <- lag.xts(signals_xts_lstm, k = -1)
 
+# Calculate daily returns for the in-sample data
+daily_returns_lstm <- dailyReturn(Cl(data_in_sample))
 
+# Align returns with shifted signals
+# Ensure lengths are matched by trimming the first observation from returns
+aligned_returns_lstm <- daily_returns_lstm[-1]
+
+# Initialize Stop-Loss (SL), Take-Profit (TP), and transaction costs
+sl_pips_lstm <- 100  # Stop-loss in pips
+tp_pips_lstm <- 300  # Take-profit in pips
+transaction_cost_pct_lstm <- 0.001  # Transaction cost percentage
+
+# Adjust returns based on SL, TP, and the trading signals enhanced with LSTM
+adjusted_returns_lstm <- ifelse(shifted_signals_lstm == 1,
+                                pmin(pmax(aligned_returns_lstm, -sl_pips_lstm / 10000), tp_pips_lstm / 10000) - transaction_cost_pct_lstm,
+                                ifelse(shifted_signals_lstm == -1,
+                                       pmax(pmin(aligned_returns_lstm, tp_pips_lstm / 10000), -sl_pips_lstm / 10000) - transaction_cost_pct_lstm,
+                                       0))
+
+# Calculate strategy performance metrics for the in-sample period
+strategyReturns_lstm <- na.omit(adjusted_returns_lstm)
+cumulativeReturns_lstm <- cumprod(1 + strategyReturns_lstm) - 1
+totalReturn_lstm <- last(cumulativeReturns_lstm)
+annualReturn_lstm <- (1 + totalReturn_lstm)^(365 / length(aligned_returns_lstm)) - 1
+maxDrawdownValue_lstm <- maxDrawdown(strategyReturns_lstm)
+sharpeRatioValue_lstm <- SharpeRatio.annualized(strategyReturns_lstm, Rf = 0, scale = 252)
+
+# Output the performance metrics
+cat("LSTM-Enhanced Cumulative Return (2011-2019): ", totalReturn_lstm, "\n")
+cat("LSTM-Enhanced Annual Return (2011-2019): ", annualReturn_lstm, "\n")
+cat("LSTM-Enhanced Max Drawdown (2011-2019): ", maxDrawdownValue_lstm, "\n")
+cat("LSTM-Enhanced Sharpe Ratio (2011-2019): ", sharpeRatioValue_lstm, "\n")
+
+```
