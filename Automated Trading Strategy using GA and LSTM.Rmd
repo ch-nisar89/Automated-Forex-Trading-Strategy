@@ -39,7 +39,7 @@ tensorflow::install_tensorflow(extra_packages = 'tensorflow-macos')
 
 ```
 
-# Step 2(b): Fetching the Historical Data
+### Step 2(b): Fetching the Historical Data
 ```{r}
 # Defining the Forex pair symbol and fetching its historical data from Yahoo Finance
 symbol <- "GBPUSD=X"  # The Forex pair symbol for British Pound to US Dollar
@@ -51,7 +51,7 @@ print(paste("Number of days fetched:", num_days))
 sum(is.na(data))  
 
 ```
-# Step 2(c): Cleaning the Data
+### Step 2(c): Cleaning the Data
 Interpolating missing values linearly, this helps to maintain the integrity of the dataset for subsequent analysis by:
 - It preserves the continuity and integrity of our time series data, which is essential for accurate analysis.
 - It maintains the underlying trends in the data by estimating missing values with a straight line between existing points, making it particularly suitable for financial time series.
@@ -70,11 +70,13 @@ print(paste("Number of days fetched after interpolation:", num_days))
 colnames(data_clean) <- gsub("GBPUSD=X.", "", colnames(data_clean))
 head(data_clean)
 ```
+### 2(d) - Data Overview and Visulaization
 ```{r}
 # Summary Statistics for Closing Prices
 summary_stats <- summary(data_clean$Close)
 print(summary_stats)
-
+```
+```{r}
 # Plotting the Historical Closing Prices
 library(ggplot2)
 ggplot(data_clean, aes(x = index(data_clean), y = Close)) + 
@@ -82,57 +84,62 @@ ggplot(data_clean, aes(x = index(data_clean), y = Close)) +
   labs(title = "GBP/USD Closing Prices Over Time", x = "Date", y = "Closing Price") + 
   theme_minimal()
 ```
+The summary shows key statistics for GBP/USD closing prices between January 3, 2011, and December 29, 2023. The lowest closing price was 1.073, and the highest was 1.716. The median closing price, where half the values are higher and half are lower, was 1.367. The mean, or average closing price, was slightly higher at 1.410, indicating a distribution with higher values. This summary helps understand the range, central value, and general trend of the GBP/USD exchange rate over the specified period(2011-2023)
 
-
-# Step 4: Indicators Calculations and Generating Signals - Moving Averages, RSI and Risk Mnahement
+# Part 3: Details about Trading Strategy
+### Part 3(a): Indicators Calculations, Signals Generation and Risk Management
 ```{r}
- # Initial Fixed Deposit
-initial_deposit <- 10000  # 10,000 GBP
-
-# Transaction Costs
-transaction_cost_pct <- 0.001  # 0.1% transaction cost per tra
-
-# Split the data for in-sample testing
+ # Spiting the data for in-sample testing
 split_date <- as.Date("2019-12-31")
 data_in_sample <- data_clean[index(data_clean) <= split_date]
 
-# Calculate Moving Averages
+# Calculating Moving Averages
 shortMA <- SMA(Cl(data_in_sample), n=10)  # 10-day short-term moving average
 longMA <- SMA(Cl(data_in_sample), n=50)   # 50-day long-term moving average
 
-# Calculate RSI
-rsi <- RSI(Cl(data_in_sample), n=14)  # 14-day RSI for overbought/oversold conditions
+# Calculating RSI
+rsi <- RSI(Cl(data_in_sample), n=14)  # 14-days RSI for overbought/oversold conditions
 
-# Generate Trading Signals with RSI condition
+# Generating Trading Signals with RSI condition
 signals <- ifelse(shortMA > longMA & rsi > 30 & rsi < 70, 1, 
                   ifelse(shortMA < longMA & rsi > 30 & rsi < 70, -1, 0))
+# Risk Managemnet - Defining SL and TP levels (as fixed pip values)
+sl_pips <- 30  # Stop-loss in pips
+tp_pips <- 60  # Take-profit in pips
+``` 
 
-# Align signals with data
+
+
+### Part 4(a): Calculating Performance Metrices on Training Data 
+```{r}
+# Initial Fixed Deposit
+initial_deposit <- 10000  # 10,000 GBP
+
+# Transaction Costs
+transaction_cost_pct <- 0.001  # 0.1% transaction cost per transaction
+
+# Aligning signals with data
 signals_xts <- xts(signals, order.by = index(data_in_sample))
 
-# Shifted signals for next day's execution
+# Shifting signals for next day's execution
 shifted_signals <- xts(coredata(signals_xts)[-1, ], order.by = index(signals_xts)[-1])
 
-# Calculate Returns
+# Calculating Returns
 daily_returns <- dailyReturn(Cl(data_in_sample))
 aligned_returns <- daily_returns[-1]  # To align with shifted_signals
 
-# Initialize adjusted returns vector
+# Initializing adjusted returns vector
 adjusted_returns <- aligned_returns
 
-# Define SL and TP levels (as fixed pip values)
-sl_pips <- 30  # Stop-loss in pips
-tp_pips <- 60  # Take-profit in pips
-
-# Align data and handle missing values
+# Aligniing data and handling missing values
 min_length <- min(length(shifted_signals), length(aligned_returns))
 shifted_signals_aligned <- shifted_signals[1:min_length]
 adjusted_returns_aligned <- aligned_returns[1:min_length]
 
-# Calculate adjusted returns based on SL and TP
+# Calculating adjusted returns based on SL and TP
 adjusted_returns <- aligned_returns
 
-# Calculate strategy returns by adjusting returns based on the SL and TP conditions
+# Calculating strategy returns by adjusting returns based on the SL and TP conditions
 for (i in 1:length(adjusted_returns_aligned)) {
   if (!is.na(shifted_signals_aligned[i])) {
     if (shifted_signals_aligned[i] == 1) {  # Buy signal
@@ -141,7 +148,7 @@ for (i in 1:length(adjusted_returns_aligned)) {
       } else if (adjusted_returns_aligned[i] > tp_pips / 10000) {  # If profit exceeds TP
         adjusted_returns_aligned[i] <- tp_pips / 10000
       }
-      # Apply transaction cost
+      # Applying transaction cost
       adjusted_returns_aligned[i] <- adjusted_returns_aligned[i] - transaction_cost_pct
     } else if (shifted_signals_aligned[i] == -1) {  # Sell signal
       if (adjusted_returns_aligned[i] > sl_pips / 10000) {  # If loss exceeds SL
@@ -149,53 +156,43 @@ for (i in 1:length(adjusted_returns_aligned)) {
       } else if (adjusted_returns_aligned[i] < -tp_pips / 10000) {  # If profit exceeds TP
         adjusted_returns_aligned[i] <- -tp_pips / 10000
       }
-      # Apply transaction cost
+      # Applying transaction cost
       adjusted_returns_aligned[i] <- adjusted_returns_aligned[i] - transaction_cost_pct
     }
   }
 }
+```
 
 
-# Calculate strategy returns by multiplying the shifted signals with adjusted returns
+### Part 4(a): Using Buy and Hold as a Benchmark for Comparison
+```{r}
+# Calculating strategy returns by multiplying the shifted signals with adjusted returns
 strategyReturns <- shifted_signals_aligned * adjusted_returns_aligned
 strategyReturns <- na.omit(strategyReturns)  # Handling NA values
 
-# Calculate Cumulative Returns
+# Calculating Cumulative Returns
 cumReturns <- cumprod(1 + strategyReturns) - 1
-
-# Extract Total Returns
 totalReturns <- as.numeric(last(cumReturns))
 
-# Calculate Annual Returns based on the total returns and number of trading days
+# Calculating Annual Returns based on the total returns and number of trading days
 num_days <- nrow(data_in_sample)  # Total number of days in the dataset
 annualReturns <- (1 + totalReturns) ^ (365 / num_days) - 1
 
+# Calculating max drawdown and Sharpe ratio
+maxDrawdownValue <- maxDrawdown(strategyReturns)
+sharpeRatio <- SharpeRatio.annualized(strategyReturns, Rf = 0, scale = 252)
 
 
-# Correctly access the last value for total returns
+# Accessing the metrices for buy and hold as benchmark for comparison
 buyAndHoldReturns <- dailyReturn(Cl(data_in_sample))
 buyAndHoldCumReturns <- cumprod(1 + buyAndHoldReturns) - 1
 buyAndHoldTotalReturns <- as.numeric(xts::last(buyAndHoldCumReturns, 1))
-
-# Number of days for annualization
-num_days <- nrow(data_in_sample)
-
-# Calculate annual returns assuming total returns are correctly computed
-annualReturns <- (1 + totalReturns) ^ (365 / num_days) - 1
 buyAndHoldAnnualReturns <- (1 + buyAndHoldTotalReturns) ^ (365 / num_days) - 1
-
-
-
-# Calculate max drawdown and Sharpe ratio
-maxDrawdownValue <- maxDrawdown(strategyReturns)
 buyAndHoldMaxDrawdownValue <- maxDrawdown(buyAndHoldReturns)
-
-# Calculate Sharpe ratio
-sharpeRatio <- SharpeRatio.annualized(strategyReturns, Rf = 0, scale = 252)
 buyAndHoldSharpeRatio <- SharpeRatio.annualized(buyAndHoldReturns, Rf = 0, scale = 252)
 
 
-# Calculate total transactions cost, balance and profit/loss
+# Calculating total transactions cost, balance and profit/loss
 total_transactions_cost <- sum(abs(strategyReturns)) * transaction_cost_pct
 balance <- initial_deposit - total_transactions_cost
 final_balance <- balance * (1 + totalReturns)
@@ -203,59 +200,62 @@ profit_or_loss <- final_balance - initial_deposit
 
 
 # Print Metrics
-print(paste("Enhanced Strategy Total Returns:", totalReturns))
-print(paste("Enhanced Strategy Annual Returns:", annualReturns))
+print(paste("Strategy Total Returns:", totalReturns))
 print(paste("Buy-and-Hold Total Returns:", as.numeric(buyAndHoldTotalReturns)))
+
+print(paste("Strategy Annual Returns:", annualReturns))
 print(paste("Buy-and-Hold Annual Returns:", buyAndHoldAnnualReturns))
+
 print(paste("Strategy Maximum Drawdown:", maxDrawdown(strategyReturns)))
 print(paste("Buy-and-Hold Maximum Drawdown:", maxDrawdown(buyAndHoldReturns)))
+
 print(paste("Strategy Sharpe Ratio:", sharpeRatio))
 print(paste("Buy-and-Hold Sharpe Ratio:", buyAndHoldSharpeRatio))
+
 print(paste("Total Profit/Loss:", profit_or_loss))
 print(paste("Final Balance:", final_balance))
 
 ```
 
-# Step 5(a) : Visulaization - Cumulative Returns Over Time (Own Strategy vs. MA Crossover Benchmark)
+### Part 4(c): Visulaization - Cumulative Returns Over Time (Own Strategy vs. Simple MA Crossover Benchmark)
 ```{r}
-# Calculate short-term and long-term SMAs for the crossover strategy
+# Calculating short-term and long-term SMAs for the crossover strategy
 shortSMA <- SMA(data_clean$Close, n=10)
 longSMA <- SMA(data_clean$Close,, n=50)
 
-# Generate buy (1) and sell (-1) signals based on the crossover of short and long SMAs
+# Generating buy (1) and sell (-1) signals based on the crossover of short and long SMAs
 maCrossoverSignals <- ifelse(shortSMA > longSMA, 1, ifelse(shortSMA < longSMA, -1, 0))
 
-# Shift signals forward by one period
+# Shifting signals forward by one period
 maCrossoverSignals <- xts(tail(maCrossoverSignals, -1), order.by=index(maCrossoverSignals)[-1])
 # Append NA to the end of the xts object to account for the shift
 maCrossoverSignals <- rbind(maCrossoverSignals, xts(NA, order.by=last(index(maCrossoverSignals)) + 1))
 
-# Calculate daily returns
+# Calculating daily returns
 dailyReturns <- na.omit(diff(log(data_clean$Close)))
 
-# Align the daily returns with the signals
+# Aligning the daily returns with the signals
 maCrossoverStrategyReturns <- maCrossoverSignals * dailyReturns
 
-# Calculate cumulative returns for the MA crossover strategy
+# Calculating cumulative returns for the MA crossover strategy
 maCrossoverBenchmarkCumReturns <- cumprod(1 + na.omit(maCrossoverStrategyReturns)) - 1
 
-# Assuming strategyCumReturns is an xts object containing the cumulative returns of your main trading strategy
-# Use merge to align the series based on their dates
+# Using merge to align the series based on their dates
 alignedCumReturns <- merge(cumReturns, maCrossoverBenchmarkCumReturns, join = "inner")
 
-# Extract the aligned series into new variables
+# Extracting the aligned series into new variables
 strategyCumReturnsAligned <- alignedCumReturns[, 1]
 maCrossoverBenchmarkCumReturnsAligned <- alignedCumReturns[, 2]
 
-# Now both series are aligned, create the data frame for ggplot
+# Now both series are aligned, creating the data frame for ggplot
 cumReturnsDf <- data.frame(Date = index(strategyCumReturnsAligned),
                            Strategy = as.numeric(strategyCumReturnsAligned),
                            "MA Crossover Benchmark" = as.numeric(maCrossoverBenchmarkCumReturnsAligned))
 
-# Melt the data frame for use in ggplot2
+# Melting the data frame for use in ggplot2
 cumReturnsMelted <- melt(cumReturnsDf, id.vars = "Date", variable.name = "Type", value.name = "CumulativeReturns")
 
-# Plot Cumulative Returns showing comparison
+# Ploting Cumulative Returns showing comparison
 ggplot(cumReturnsMelted, aes(x = Date, y = CumulativeReturns, color = Type)) +
     geom_line() +
     theme_minimal() +
@@ -265,27 +265,27 @@ ggplot(cumReturnsMelted, aes(x = Date, y = CumulativeReturns, color = Type)) +
 ```
 
 
-# Step 5(b) : Visulaization - Drawdown Over Time 
+### Part 4(d): Visulaization - Drawdown Over Time 
 ```{r}
-# Calculate equity curve and drawdowns
+# Calculating equity curve and drawdowns
 strategyEquity <- cumprod(1 + strategyReturns)
 drawdowns <- strategyEquity / cummax(strategyEquity) - 1
 
-# Convert to data frame for ggplot
+# Converting to data frame for ggplot
 drawdownsDf <- data.frame(Date = index(strategyReturns), Drawdowns = as.numeric(drawdowns))
 
-# Plot
+# Ploting
 ggplot(drawdownsDf, aes(x = Date, y = Drawdowns)) + 
     geom_line() + 
     geom_hline(yintercept = 0, linetype = "dashed", color = "red") +
     theme_minimal() +
-    labs(title = "Drawdown Over Time (GBP/USD Strategy)", y = "Drawdown", x = "Date") +
+    labs(title = "Drawdown Over Time (GBP/USD Strategy)", y = "Drawdown", x = "Date",) +
     scale_y_continuous(labels = scales::percent_format(accuracy = 1))
 
 ```
 
 
-# Step 6: Out-of-Sample Backtesting
+### Part (5): Out-of-Sample Backtesting
 ```{r}
  # Initial Fixed Deposit
 initial_deposit <- 10000  # 10,000 GBP
@@ -293,46 +293,46 @@ initial_deposit <- 10000  # 10,000 GBP
 # Transaction Costs
 transaction_cost_pct <- 0.001  # 0.1% transaction cost per tra
 
-# Split the data for out-of-sample testing
+# Spliting the data for out-of-sample testing
 data_out_of_sample <- data_clean[index(data_clean) > split_date]
 
-# Calculate Moving Averages
+# Calculating Moving Averages
 shortMA <- SMA(Cl(data_out_of_sample), n=10)  # 10-day short-term moving average
 longMA <- SMA(Cl(data_out_of_sample), n=50)   # 50-day long-term moving average
 
-# Calculate RSI
+# Calculating RSI
 rsi <- RSI(Cl(data_out_of_sample), n=14)  # 14-day RSI for overbought/oversold conditions
 
-# Generate Trading Signals with RSI condition
+# Generating Trading Signals with RSI condition
 signals <- ifelse(shortMA > longMA & rsi > 30 & rsi < 70, 1, 
                   ifelse(shortMA < longMA & rsi > 30 & rsi < 70, -1, 0))
 
-# Align signals with data
+# Aligning signals with data
 signals_xts <- xts(signals, order.by = index(data_out_of_sample))
 
-# Shifted signals for next day's execution
+# Shifting signals for next day's execution
 shifted_signals <- xts(coredata(signals_xts)[-1, ], order.by = index(signals_xts)[-1])
 
-# Calculate Returns
+# Calculating Returns
 daily_returns <- dailyReturn(Cl(data_out_of_sample))
 aligned_returns <- daily_returns[-1]  # To align with shifted_signals
 
-# Initialize adjusted returns vector
+# Initializing adjusted returns vector
 adjusted_returns <- aligned_returns
 
-# Define SL and TP levels (as fixed pip values)
+# Defineing SL and TP levels (as fixed pip values)
 sl_pips <- 30  # Stop-loss in pips
 tp_pips <- 60  # Take-profit in pips
 
-# Align data and handle missing values
+# Aligning data and handle missing values
 min_length <- min(length(shifted_signals), length(aligned_returns))
 shifted_signals_aligned <- shifted_signals[1:min_length]
 adjusted_returns_aligned <- aligned_returns[1:min_length]
 
-# Calculate adjusted returns based on SL and TP
+# Calculating adjusted returns based on SL and TP
 adjusted_returns <- aligned_returns
 
-# Calculate strategy returns by adjusting returns based on the SL and TP conditions
+# Calculating strategy returns by adjusting returns based on the SL and TP conditions
 for (i in 1:length(adjusted_returns_aligned)) {
   if (!is.na(shifted_signals_aligned[i])) {
     if (shifted_signals_aligned[i] == 1) {  # Buy signal
@@ -341,7 +341,7 @@ for (i in 1:length(adjusted_returns_aligned)) {
       } else if (adjusted_returns_aligned[i] > tp_pips / 10000) {  # If profit exceeds TP
         adjusted_returns_aligned[i] <- tp_pips / 10000
       }
-      # Apply transaction cost
+      # Applying transaction cost
       adjusted_returns_aligned[i] <- adjusted_returns_aligned[i] - transaction_cost_pct
     } else if (shifted_signals_aligned[i] == -1) {  # Sell signal
       if (adjusted_returns_aligned[i] > sl_pips / 10000) {  # If loss exceeds SL
@@ -349,66 +349,49 @@ for (i in 1:length(adjusted_returns_aligned)) {
       } else if (adjusted_returns_aligned[i] < -tp_pips / 10000) {  # If profit exceeds TP
         adjusted_returns_aligned[i] <- -tp_pips / 10000
       }
-      # Apply transaction cost
+      # Applying transaction cost
       adjusted_returns_aligned[i] <- adjusted_returns_aligned[i] - transaction_cost_pct
     }
   }
 }
 
 
-# Calculate strategy returns by multiplying the shifted signals with adjusted returns
+# Calculating metrics for strategy
 strategyReturns <- shifted_signals_aligned * adjusted_returns_aligned
-strategyReturns <- na.omit(strategyReturns)  # Handling NA values
-
-# Calculate Cumulative Returns
+strategyReturns <- na.omit(strategyReturns) 
 cumReturns <- cumprod(1 + strategyReturns) - 1
-
-# Extract Total Returns
 totalReturns <- as.numeric(last(cumReturns))
-
-# Calculate Annual Returns based on the total returns and number of trading days
-num_days <- nrow(data_out_of_sample)  # Total number of days in the dataset
+num_days <- nrow(data_out_of_sample)  
 annualReturns <- (1 + totalReturns) ^ (365 / num_days) - 1
+maxDrawdownValue <- maxDrawdown(strategyReturns)
+sharpeRatio <- SharpeRatio.annualized(strategyReturns, Rf = 0, scale = 252)
 
-# Correctly access the last value for total returns
+# Calculating metrics for buy and hold as benchmark for comparison
 buyAndHoldReturns <- dailyReturn(Cl(data_out_of_sample))
 buyAndHoldCumReturns <- cumprod(1 + buyAndHoldReturns) - 1
 buyAndHoldTotalReturns <- as.numeric(xts::last(buyAndHoldCumReturns, 1))
-
-# Number of days for annualization
-num_days <- nrow(data_out_of_sample)
-
-# Calculate annual returns assuming total returns are correctly computed
-annualReturns <- (1 + totalReturns) ^ (365 / num_days) - 1
 buyAndHoldAnnualReturns <- (1 + buyAndHoldTotalReturns) ^ (365 / num_days) - 1
-
-
-# Calculate max drawdown and Sharpe ratio
-maxDrawdownValue <- maxDrawdown(strategyReturns)
 buyAndHoldMaxDrawdownValue <- maxDrawdown(buyAndHoldReturns)
-
-# Calculate Sharpe ratio
-sharpeRatio <- SharpeRatio.annualized(strategyReturns, Rf = 0, scale = 252)
 buyAndHoldSharpeRatio <- SharpeRatio.annualized(buyAndHoldReturns, Rf = 0, scale = 252)
 
 
-# Calculate total transactions cost, balance and profit/loss
+# Calculating total transactions cost, balance and profit/loss
 total_transactions_cost <- sum(abs(strategyReturns)) * transaction_cost_pct
 balance <- initial_deposit - total_transactions_cost
 final_balance <- balance * (1 + totalReturns)
 profit_or_loss <- final_balance - initial_deposit
 
 # Print Metrics
-print(paste("Enhanced Strategy Total Returns:", totalReturns))
-print(paste("Enhanced Strategy Annual Returns:", annualReturns))
-print(paste("Buy-and-Hold Total Returns:", as.numeric(buyAndHoldTotalReturns)))
-print(paste("Buy-and-Hold Annual Returns:", buyAndHoldAnnualReturns))
-print(paste("Strategy Maximum Drawdown:", maxDrawdown(strategyReturns)))
-print(paste("Buy-and-Hold Maximum Drawdown:", maxDrawdown(buyAndHoldReturns)))
-print(paste("Strategy Sharpe Ratio:", sharpeRatio))
-print(paste("Buy-and-Hold Sharpe Ratio:", buyAndHoldSharpeRatio))
-print(paste("Total Profit/Loss:", profit_or_loss))
-print(paste("Final Balance:", final_balance))
+print(paste("Strategy Total Returns - Backtesting:", totalReturns))
+print(paste("Strategy Annual Returns - Backtesting:", annualReturns))
+print(paste("Buy-and-Hold Total Returns - Backtesting:", as.numeric(buyAndHoldTotalReturns)))
+print(paste("Buy-and-Hold Annual Returns - Backtesting:", buyAndHoldAnnualReturns))
+print(paste("Strategy Maximum Drawdown - Backtesting:", maxDrawdown(strategyReturns)))
+print(paste("Buy-and-Hold Maximum Drawdown - Backtesting:", maxDrawdown(buyAndHoldReturns)))
+print(paste("Strategy Sharpe Ratio - Backtesting:", sharpeRatio))
+print(paste("Buy-and-Hold Sharpe Ratio: - Backtesting", buyAndHoldSharpeRatio))
+print(paste("Total Profit/Loss - Backtesting:", profit_or_loss))
+print(paste("Final Balance - Backtesting:", final_balance))
 ```
 
 
