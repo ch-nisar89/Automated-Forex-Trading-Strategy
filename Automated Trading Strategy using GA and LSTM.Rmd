@@ -37,6 +37,7 @@ library(rnn)
 library(keras)
 tensorflow::install_tensorflow(extra_packages = 'tensorflow-macos')
 
+
 ```
 
 ### Step 2(b): Fetching the Historical Data
@@ -48,8 +49,7 @@ data <- getSymbols(symbol, src = "yahoo", from = "2011-01-01", to = "2023-12-31"
 # Checking for any gaps or missing values
 num_days <- nrow(data)
 print(paste("Number of days fetched:", num_days))
-sum(is.na(data))  
-
+sum(is.na(data))
 ```
 ### Step 2(c): Cleaning the Data
 Interpolating missing values linearly, this helps to maintain the integrity of the dataset for subsequent analysis by:
@@ -108,9 +108,212 @@ sl_pips <- 30  # Stop-loss in pips
 tp_pips <- 60  # Take-profit in pips
 ``` 
 
+### Part 3(b): Model Development - NN
+#### Setting-up - LSTM Model
+```{r}
+# Setting seeds for reproducibility
+set.seed(42) # For R operations
+tensorflow::set_random_seed(42) # For TensorFlow operations
+K <- backend()
+K$clear_session() 
+
+#  Define the sequence length and features for clarity and flexibility
+sequence_length <- 50  # Number of time steps in each input sequence
+features <- 1  # Number of features per time step
+
+# Training Data (2011-2017)
+train_start_date <- as.Date("2011-01-01")
+train_end_date <- as.Date("2017-12-31")
+data_train <- window(data_clean, start = train_start_date, end = train_end_date)
+price_data_train <- Cl(data_train)
+scaled_data_train <- scale(price_data_train)
+
+# Validation Data (2018)
+validation_start_date <- as.Date("2018-01-01")
+validation_end_date <- as.Date("2018-12-31")
+data_validation <- window(data_clean, start = validation_start_date, end = validation_end_date)
+price_data_validation <- Cl(data_validation)
+# Scale validation data using training data parameters
+scaled_data_validation <- scale(price_data_validation, center = attr(scaled_data_train, "scaled:center"), scale = attr(scaled_data_train, "scaled:scale"))
+
+# Test Data (2019 Q1)
+test_start_date <- as.Date("2019-01-01")
+test_end_date <- as.Date("2019-03-31")
+data_test <- window(data_clean, start = test_start_date, end = test_end_date)
+price_data_test <- Cl(data_test)
+# Scale test data using training data parameters
+scaled_data_test <- scale(price_data_test, center = attr(scaled_data_train, "scaled:center"), scale = attr(scaled_data_train, "scaled:scale"))
+
+# Preparing sequences for Training, Validation, and Test datasets as per your original logic
+# Note: Ensure you prepare X_validation, Y_validation, X_test, and Y_test similarly
+prepare_sequences <- function(scaled_data, sequence_length) {
+  data_length <- length(scaled_data)
+  num_sequences <- data_length - sequence_length
+  
+  X <- array(dim = c(num_sequences, sequence_length, 1))  # features = 1 for simplicity
+  Y <- array(dim = c(num_sequences))
+  
+  for(i in 1:num_sequences) {
+    X[i,,] <- scaled_data[i:(i + sequence_length - 1),]
+    Y[i] <- scaled_data[i + sequence_length]
+  }
+  
+  list(X = X, Y = Y)
+}
 
 
-### Part 4(a): Calculating Performance Metrices on Training Data 
+# Preparing sequences using the function
+sequences_train <- prepare_sequences(scaled_data_train, sequence_length)
+X_train <- sequences_train$X
+Y_train <- sequences_train$Y
+
+sequences_validation <- prepare_sequences(scaled_data_validation, sequence_length)
+X_validation <- sequences_validation$X
+Y_validation <- sequences_validation$Y
+
+sequences_test <- prepare_sequences(scaled_data_test, sequence_length)
+X_test <- sequences_test$X
+Y_test <- sequences_test$Y
+```
+
+#### Defining the LSTM model architecture and it's Trianing 
+```{r}
+model <- keras_model_sequential() %>%
+  layer_lstm(units = 50, input_shape = c(sequence_length, 1)) %>%
+  layer_dense(units = 1)
+
+# Compiling the Model
+model %>% compile(
+  optimizer = 'adam',
+  loss = 'mean_squared_error',
+  metrics = 'mean_absolute_error'
+)
+
+# Training the Model with Prepared Validation Data
+history <- model %>% fit(
+  X_train,
+  Y_train,
+  epochs = 100,
+  batch_size = 32,
+  validation_data = list(X_validation, Y_validation)  # Using prepared validation data
+)
+
+# Evaluating the Model on Test Data
+evaluation <- model %>% evaluate(X_test, Y_test)
+
+print(evaluation)
+
+```
+
+# GA for Hyperparameter Tunning
+
+```{r}
+# Fitness function using Adam optimizer
+fitness_function <- function(params) {
+  units <- round(params[1])
+  batch_size <- round(params[2])
+  learning_rate <- params[3]
+ 
+  model <- keras_model_sequential() %>%
+    layer_lstm(units = units, input_shape = c(sequence_length, features)) %>%
+    layer_dense(units = 1)
+ 
+  # Using the legacy Adam optimizer
+  optimizer <- optimizer_adam(learning_rate = learning_rate)
+   
+  model %>% compile(
+    optimizer = optimizer,
+    loss = 'mean_squared_error',
+    metrics = 'mean_absolute_error'
+  )
+   
+  result <- model %>% fit(
+    X_train,  
+    Y_train,
+    epochs = 5,  # Reduced epochs for quicker evaluation
+    batch_size = batch_size,
+    validation_data = list(X_validation, Y_validation),  # Updated to use validation data
+    verbose = 0  # No output to keep the process clean
+  )
+   
+  # Use the validation loss as the objective to minimize
+  min_loss <- min(result$metrics$val_loss)
+  return(-min_loss)  # GA minimizes the fitness function, so return negative loss
+}
+
+
+
+# Running GA with direct configuration
+ga_opt <- ga(
+  type = "real-valued",
+  fitness = fitness_function,
+  lower = c(units = 10, batch_size = 16, learning_rate = 0.0001),  # Minimum values for each parameter
+  upper = c(units = 100, batch_size = 128, learning_rate = 0.01),  # Maximum values for each parameter
+  names = c("units", "batch_size", "learning_rate"),
+  popSize = 10,  # Lower population size to reduce computational demand
+  maxiter = 10,  # Lower number of iterations for quicker results
+  monitor = NULL  # Adjust this if needed to control GA progress monitoring
+)
+
+# Best parameters found
+best_params <- ga_opt@solution
+cat("Best Parameters Found:\n")
+print(best_params)
+
+```
+
+
+# Optimized Parameters for LSTM
+```{r}
+# Setting seeds for reproducibility
+set.seed(42) # For R operations
+tensorflow::set_random_seed(42) # For TensorFlow operations
+K <- backend()
+K$clear_session()
+
+# Assuming the 'evaluation' variable holds the performance metrics of the initial model
+initial_loss <- evaluation[[1]]
+initial_mae <- evaluation[[2]]
+cat("Initial Model Loss: ", initial_loss, " - MAE: ", initial_mae, "\n")
+
+# Apply the optimized parameters found by the GA to train a new model
+optimized_units <- round(best_params[1, "units"])
+optimized_batch_size <- round(best_params[1, "batch_size"])
+optimized_learning_rate <- best_params[1, "learning_rate"]
+
+optimized_model <- keras_model_sequential() %>%
+  layer_lstm(units = optimized_units, input_shape = c(sequence_length, features)) %>%
+  layer_dense(units = 1)
+
+optimized_model %>% compile(
+  optimizer = optimizer_adam(learning_rate = optimized_learning_rate),
+  loss = 'mean_squared_error',
+  metrics = 'mean_absolute_error'
+)
+
+optimized_history <- optimized_model %>% fit(
+  X_train,
+  Y_train,
+  epochs = 100,  # Or adjust based on the initial model's training configuration
+  batch_size = optimized_batch_size,
+  validation_split = 0.2
+)
+
+# Evaluate the optimized model
+optimized_evaluation <- optimized_model %>% evaluate(X_test, Y_test)
+cat("\nOptimized Model Loss: ", optimized_evaluation[[1]], " - MAE: ", optimized_evaluation[[2]], "\n")
+
+# Compare the initial and optimized model performances
+cat("\nComparison:\n")
+cat("Initial Model Loss: ", initial_loss, " - MAE: ", initial_mae, "\n")
+cat("Optimized Model Loss: ", optimized_evaluation[[1]], " - MAE: ", optimized_evaluation[[2]], "\n")
+
+```
+
+
+
+# Part 4: Performance Overview (Training Dat) - Trading Strategy and LSTM Model
+### Part 4(a): Calculating Performance Metrices for Trading Strategy 
 ```{r}
 # Initial Fixed Deposit
 initial_deposit <- 10000  # 10,000 GBP
@@ -162,7 +365,6 @@ for (i in 1:length(adjusted_returns_aligned)) {
   }
 }
 ```
-
 
 ### Part 4(a): Using Buy and Hold as a Benchmark for Comparison
 ```{r}
@@ -216,7 +418,6 @@ print(paste("Total Profit/Loss:", profit_or_loss))
 print(paste("Final Balance:", final_balance))
 
 ```
-
 ### Part 4(c): Visulaization - Cumulative Returns Over Time (Own Strategy vs. Simple MA Crossover Benchmark)
 ```{r}
 # Calculating short-term and long-term SMAs for the crossover strategy
@@ -264,7 +465,6 @@ ggplot(cumReturnsMelted, aes(x = Date, y = CumulativeReturns, color = Type)) +
 
 ```
 
-
 ### Part 4(d): Visulaization - Drawdown Over Time 
 ```{r}
 # Calculating equity curve and drawdowns
@@ -283,9 +483,36 @@ ggplot(drawdownsDf, aes(x = Date, y = Drawdowns)) +
     scale_y_continuous(labels = scales::percent_format(accuracy = 1))
 
 ```
+ 
+### Part (4e): LSTM Model's Performance: Training vs Validation
+```{r}
+plot(history$metrics$val_loss, type = 'l', col = 'red', ylim = c(min(c(history$metrics$loss, history$metrics$val_loss)), max(c(history$metrics$loss, history$metrics$val_loss))), xlab = "Epochs", ylab = "Loss", main = "Training vs Validation Loss")
+lines(history$metrics$loss, type = 'l', col = 'blue')
+legend("topright", legend=c("Validation Loss", "Training Loss"), col=c("red", "blue"), lty=1)
+
+plot(history$metrics$val_mean_absolute_error, type = 'l', col = 'red', ylim = c(min(c(history$metrics$mean_absolute_error, history$metrics$val_mean_absolute_error)), max(c(history$metrics$mean_absolute_error, history$metrics$val_mean_absolute_error))), xlab = "Epochs", ylab = "MAE", main = "Training vs Validation MAE")
+lines(history$metrics$mean_absolute_error, type = 'l', col = 'blue')
+legend("topright", legend=c("Validation MAE", "Training MAE"), col=c("red", "blue"), lty=1)
 
 
-### Part (5): Out-of-Sample Backtesting
+# Training metrics
+final_train_loss <- history$metrics$loss[length(history$metrics$loss)]
+final_train_mae <- history$metrics$mean_absolute_error[length(history$metrics$mean_absolute_error)]
+
+# Validation metrics
+final_val_loss <- history$metrics$val_loss[length(history$metrics$val_loss)]
+final_val_mae <- history$metrics$val_mean_absolute_error[length(history$metrics$val_mean_absolute_error)]
+
+# Printing training and validation metrics
+cat("Final Training Loss:", final_train_loss, "\n")
+cat("Final Validation Loss:", final_val_loss, "\n")
+cat("Final Training MAE:", final_train_mae, "\n")
+cat("Final Validation MAE:", final_val_mae, "\n")
+```
+
+
+# Part (5): Backtesting and Model Performance (Test Data)
+### Part (5a): Out of Sample Backtesting for Trading Strategy
 ```{r}
  # Initial Fixed Deposit
 initial_deposit <- 10000  # 10,000 GBP
@@ -355,7 +582,6 @@ for (i in 1:length(adjusted_returns_aligned)) {
   }
 }
 
-
 # Calculating metrics for strategy
 strategyReturns <- shifted_signals_aligned * adjusted_returns_aligned
 strategyReturns <- na.omit(strategyReturns) 
@@ -393,309 +619,17 @@ print(paste("Buy-and-Hold Sharpe Ratio: - Backtesting", buyAndHoldSharpeRatio))
 print(paste("Total Profit/Loss - Backtesting:", profit_or_loss))
 print(paste("Final Balance - Backtesting:", final_balance))
 ```
-
-
-# Step 7: Model Development - NN
-# Fiting The LSTM Model
+### Part (5b): LSTM Model's Performance: Test Data
 ```{r}
-# Preparation of the dataset
-start_date <- as.Date("2017-01-01")
-end_date <- as.Date("2019-12-31")
-subset_data <- window(data_clean, start = start_date, end = end_date)
-price_data <- Cl(subset_data)
-scaled_data <- scale(price_data)
+# Test metrics
+test_loss <- evaluation[1]
+test_mae <- evaluation[2]
 
-# Define sequence length and features
-sequence_length <- 50
-features <- 1  # Assuming we're only working with one feature for simplicity
-
-# Prepare sequences
-data_length <- length(scaled_data)
-num_sequences <- data_length - sequence_length
-
-X <- array(dim = c(num_sequences, sequence_length, features))
-Y <- array(dim = c(num_sequences))
-
-for(i in 1:num_sequences) {
-  X[i,,] <- scaled_data[i:(i + sequence_length - 1),]
-  Y[i] <- scaled_data[i + sequence_length]
-}
-
-# Split into training and test sets
-train_size <- floor(0.8 * length(Y))
-X_train <- X[1:train_size,,]
-Y_train <- Y[1:train_size]
-X_test <- X[(train_size + 1):num_sequences,,]
-Y_test <- Y[(train_size + 1):num_sequences]
-
-X_train_reshaped <- array_reshape(X_train, c(nrow(X_train), sequence_length, features))
-X_test_reshaped <- array_reshape(X_test, c(nrow(X_test), sequence_length, features))
-
-
-# Define the LSTM model architecture
-model <- keras_model_sequential() %>%
-  layer_lstm(units = 50, input_shape = c(sequence_length, features)) %>%
-  layer_dense(units = 1)
-
-# Print the model summary to check the architecture
-summary(model)
-
-# Compiling the Model
-model %>% compile(
-  optimizer = 'adam',
-  loss = 'mean_squared_error',
-  metrics = 'mean_absolute_error'
-)
-
-
-# Training the model
-history <- model %>% fit(
-  X_train_reshaped,
-  Y_train,
-  epochs = 100,
-  batch_size = 32,
-  validation_split = 0.2
-)
-
-
-# Evaluate the model on the test data
-evaluation <- model %>% evaluate(X_test_reshaped, Y_test)
-
-# Print the evaluation results
-print(evaluation)
+# Printing  test metrics
+cat("Test Loss:", test_loss, "\n")
+cat("Test MAE:", test_mae, "\n")
 ```
 
-```{r}
-plot(history$metrics$val_loss, type = 'l', col = 'red', ylim = c(min(c(history$metrics$loss, history$metrics$val_loss)), max(c(history$metrics$loss, history$metrics$val_loss))), xlab = "Epochs", ylab = "Loss", main = "Training vs Validation Loss")
-lines(history$metrics$loss, type = 'l', col = 'blue')
-legend("topright", legend=c("Validation Loss", "Training Loss"), col=c("red", "blue"), lty=1)
-
-plot(history$metrics$val_mean_absolute_error, type = 'l', col = 'red', ylim = c(min(c(history$metrics$mean_absolute_error, history$metrics$val_mean_absolute_error)), max(c(history$metrics$mean_absolute_error, history$metrics$val_mean_absolute_error))), xlab = "Epochs", ylab = "MAE", main = "Training vs Validation MAE")
-lines(history$metrics$mean_absolute_error, type = 'l', col = 'blue')
-legend("topright", legend=c("Validation MAE", "Training MAE"), col=c("red", "blue"), lty=1)
-```
-
-
-```{r}
-# Extract final training metrics
-final_train_loss <- history$metrics$loss[length(history$metrics$loss)]
-final_train_mae <- history$metrics$mean_absolute_error[length(history$metrics$mean_absolute_error)]
-
-# Extract final validation metrics
-final_val_loss <- history$metrics$val_loss[length(history$metrics$val_loss)]
-final_val_mae <- history$metrics$val_mean_absolute_error[length(history$metrics$val_mean_absolute_error)]
-
-# Print training and validation metrics
-cat("Final Training Loss:", final_train_loss, "\n")
-cat("Final Training MAE:", final_train_mae, "\n")
-cat("Final Validation Loss:", final_val_loss, "\n")
-cat("Final Validation MAE:", final_val_mae, "\n")
-```
-
-
-# GA for Hyperparameter Tunning
-
-```{r}
-# Adjusted fitness function to use legacy Adam optimizer
-fitness_function <- function(params) {
-  units <- round(params[1])
-  batch_size <- round(params[2])
-  learning_rate <- params[3]
-
-  model <- keras_model_sequential() %>%
-    layer_lstm(units = units, input_shape = c(sequence_length, features)) %>%
-    layer_dense(units = 1)
-
-  # Using the legacy Adam optimizer
-  optimizer <- optimizer_adam(learning_rate = learning_rate)
-  
-  model %>% compile(
-    optimizer = optimizer,
-    loss = 'mean_squared_error',
-    metrics = 'mean_absolute_error'
-  )
-  
-  result <- model %>% fit(
-    X_train_reshaped,
-    Y_train,
-    epochs = 5,  # Reduced epochs for quicker evaluation
-    batch_size = batch_size,
-    validation_split = 0.2,
-    verbose = 0  # No output to keep the process clean
-  )
-  
-  # Use the validation loss as the objective to minimize
-  min_loss <- min(result$metrics$val_loss)
-  return(-min_loss)  # GA minimizes the fitness function, so return negative loss
-}
-
-
-# Running GA with direct configuration
-ga_opt <- ga(
-  type = "real-valued",
-  fitness = fitness_function,
-  lower = c(units = 10, batch_size = 16, learning_rate = 0.0001),  # Minimum values for each parameter
-  upper = c(units = 100, batch_size = 128, learning_rate = 0.01),  # Maximum values for each parameter
-  names = c("units", "batch_size", "learning_rate"),
-  popSize = 10,  # Lower population size to reduce computational demand
-  maxiter = 10,  # Lower number of iterations for quicker results
-  monitor = NULL  # Adjust this if needed to control GA progress monitoring
-)
-
-# Best parameters found
-best_params <- ga_opt@solution
-cat("Best Parameters Found:\n")
-print(best_params)
-
-```
-
-
-# Optimized Parameters for LSTM
-```{r}
-# Assuming the 'evaluation' variable holds the performance metrics of the initial model
-initial_loss <- evaluation[[1]]
-initial_mae <- evaluation[[2]]
-cat("Initial Model Loss: ", initial_loss, " - MAE: ", initial_mae, "\n")
-
-# Apply the optimized parameters found by the GA to train a new model
-optimized_units <- round(best_params[1, "units"])
-optimized_batch_size <- round(best_params[1, "batch_size"])
-optimized_learning_rate <- best_params[1, "learning_rate"]
-
-optimized_model <- keras_model_sequential() %>%
-  layer_lstm(units = optimized_units, input_shape = c(sequence_length, features)) %>%
-  layer_dense(units = 1)
-
-optimized_model %>% compile(
-  optimizer = optimizer_adam(learning_rate = optimized_learning_rate),
-  loss = 'mean_squared_error',
-  metrics = 'mean_absolute_error'
-)
-
-optimized_history <- optimized_model %>% fit(
-  X_train_reshaped,
-  Y_train,
-  epochs = 100,  # Or adjust based on the initial model's training configuration
-  batch_size = optimized_batch_size,
-  validation_split = 0.2
-)
-
-# Evaluate the optimized model
-optimized_evaluation <- optimized_model %>% evaluate(X_test_reshaped, Y_test)
-cat("\nOptimized Model Loss: ", optimized_evaluation[[1]], " - MAE: ", optimized_evaluation[[2]], "\n")
-
-# Compare the initial and optimized model performances
-cat("\nComparison:\n")
-cat("Initial Model Loss: ", initial_loss, " - MAE: ", initial_mae, "\n")
-cat("Optimized Model Loss: ", optimized_evaluation[[1]], " - MAE: ", optimized_evaluation[[2]], "\n")
-
-```
-
-
-
-# Detailed GA Hyperparameter Tuning
-
-```{r}
-# Install GA package if you haven't already
-if(!require(GA)) install.packages("GA")
-
-# The parallel package should already be installed, but just in case
-if(!require(parallel)) install.packages("parallel")
-
-# Load the libraries
-library(GA)
-library(parallel)
-
-# Assume these are your initial model's evaluation results
-initial_loss <- evaluation[[1]]
-initial_mae <- evaluation[[2]]
-cat("Initial Model Loss: ", initial_loss, " - MAE: ", initial_mae, "\n")
-
-
-# Assuming sequence_length and features are predefined
-sequence_length <- 50  # Example value
-features <- 1  # Example value
-
-# Adjusted fitness function to include early stopping and a focused parameter range
-fitness_function <- function(params) {
-  units <- round(params[1])
-  learning_rate <- params[2]
-  dropout_rate <- params[3]
-
-  model <- keras_model_sequential() %>%
-    layer_lstm(units = units, dropout = dropout_rate,
-               input_shape = c(sequence_length, features)) %>%
-    layer_dense(units = 1)
-  
-  optimizer <- optimizer_adam(learning_rate = learning_rate)
-  
-  model %>% compile(
-    optimizer = optimizer,
-    loss = 'mean_squared_error',
-    metrics = 'mean_absolute_error'
-  )
-  
-  early_stop <- callback_early_stopping(monitor = "val_loss", patience = 2, restore_best_weights = TRUE)
-  
-  result <- model %>% fit(
-    X_train_reshaped, Y_train,
-    epochs = 10,  # Starting with fewer epochs
-    batch_size = 32,  # Fixed batch size to simplify the optimization
-    validation_split = 0.2,
-    verbose = 0,
-    callbacks = list(early_stop)
-  )
-  
-  min_loss <- min(result$metrics$val_loss)
-  return(-min_loss)  # GA minimizes the fitness function, so we return negative loss
-}
-
-# Running GA with a focused parameter range and smaller population size
-ga_opt <- ga(
-  type = "real-valued",
-  fitness = fitness_function,
-  lower = c(20, 0.0001, 0.1),  # Units, Learning Rate, Dropout Rate
-  upper = c(100, 0.01, 0.4),  # Simplified upper bounds
-  popSize = 10,  # Reduced population size
-  maxiter = 10,  # Reduced number of iterations
-  parallel = FALSE,  # Disable parallel processing to avoid the error
-  monitor = NULL
-)
-
-# After GA Optimization, extract the best parameters
-cat("Optimized Hyperparameters:\n")
-best_params <- ga_opt@solution
-print(best_params)
-
-
-# Training the model with optimized parameters
-optimized_model <- keras_model_sequential() %>%
-  layer_lstm(units = round(best_params[1]), dropout = best_params[4], recurrent_dropout = best_params[5],
-             input_shape = c(sequence_length, features), return_sequences = round(best_params[6]) > 1) %>%
-  layer_dense(units = 1)
-
-optimized_model %>% compile(
-  optimizer = optimizer_adam(learning_rate = best_params[3]),
-  loss = 'mean_squared_error',
-  metrics = 'mean_absolute_error'
-)
-
-optimized_history <- optimized_model %>% fit(
-  X_train_reshaped, Y_train,
-  epochs = 100,
-  batch_size = round(best_params[2]),
-  validation_split = 0.2
-)
-
-# Evaluate the optimized model
-optimized_evaluation <- optimized_model %>% evaluate(X_test_reshaped, Y_test)
-cat("\nOptimized Model Loss: ", optimized_evaluation[[1]], " - MAE: ", optimized_evaluation[[2]], "\n")
-
-# Comparison
-cat("\nComparison:\n")
-cat("Initial Model Loss: ", initial_loss, " - MAE: ", initial_mae, "\n")
-cat("Optimized Model Loss: ", optimized_evaluation[[1]], " - MAE: ", optimized_evaluation[[2]], "\n")
-```
 
 
 
