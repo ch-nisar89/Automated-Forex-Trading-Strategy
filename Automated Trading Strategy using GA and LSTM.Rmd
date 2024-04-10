@@ -447,33 +447,47 @@ test_data <- preprocess_data(data_test)
 
 # Defining the LSTM Model Architecture and its Training
 ```{r}
-model <- keras_model_sequential() %>%
-  layer_lstm(units = 50, input_shape = c(sequence_length, ncol(features)), return_sequences = TRUE) %>%
-  layer_dropout(rate = 0.2) %>%
-  layer_lstm(units = 25, return_sequences = FALSE) %>%
-  layer_dropout(rate = 0.2) %>%
-  layer_dense(units = 1)
+best_model <- NULL
+best_val_loss <- Inf
 
-model %>% compile(
-  loss = 'mse',
-  optimizer = optimizer_adam(),
-  metrics = c('mae')
-)
-
-
-# Training the model using the training set and validate using the validation set
-history <- model %>% fit(
-  train_data$X, train_data$Y,
-  epochs = 100,
-  batch_size = 32,
-  validation_data = list(validation_data$X, validation_data$Y)
-)
+for(units in c(20, 50, 100)) {
+  model <- keras_model_sequential() %>%
+    layer_lstm(units = units, input_shape = c(sequence_length, ncol(train_data$X[,,1])), return_sequences = TRUE) %>%
+    layer_dropout(rate = 0.2) %>%
+    layer_lstm(units = units / 2, return_sequences = FALSE) %>%
+    layer_dropout(rate = 0.2) %>%
+    layer_dense(units = 1)
+  
+  model %>% compile(
+    loss = 'mse',
+    optimizer = optimizer_adam(),
+    metrics = c('mae')
+  )
+  
+  # Early Stopping
+  early_stop <- callback_early_stopping(monitor = "val_loss", patience = 10, restore_best_weights = TRUE)
+  
+  history <- model %>% fit(
+    train_data$X, train_data$Y,
+    epochs = 100,
+    batch_size = 32,
+    validation_data = list(validation_data$X, validation_data$Y),
+    callbacks = list(early_stop)
+  )
+  
+  # Save the best model based on validation loss
+  val_loss <- min(history$metrics$val_loss)
+  if (val_loss < best_val_loss) {
+    best_val_loss <- val_loss
+    best_model <- model
+  }
+}
 ```
 
 # Evaluating LSTM Model's Performnace 
 ```{r}
-# Evaluating the model on the test data
-test_evaluation <- model %>% evaluate(
+# Evaluating the best model on the test data
+test_evaluation <- best_model %>% evaluate(
   test_data$X,
   test_data$Y
 )
@@ -481,7 +495,6 @@ test_evaluation <- model %>% evaluate(
 # Printing the results
 cat("Test Loss:", test_evaluation[[1]], "\n")
 cat("Test MAE:", test_evaluation[[2]], "\n")
-
 ```
 
 
@@ -490,12 +503,27 @@ cat("Test MAE:", test_evaluation[[2]], "\n")
 # Generating predictions for the in-sample data
 predictions <- predict(model, train_data$X)
 
-# Defining a threshold for action
-threshold <- 0.2 
+# Calculating the standard deviation of predictions
+volatility_measure <- sd(predictions)
 
-# Adjusting signals based on predictions
-adjusted_signals <- ifelse(predictions > threshold, 1, 
-                          ifelse(predictions < threshold, -1, 0))
+# Define base thresholds 
+base_higher_threshold <- 0.3
+base_lower_threshold <- -0.3
+
+# Adjusting thresholds based on volatility - the 75th percentile of observed volatilities
+value <- quantile(predictions, probs = 0.75) 
+
+if(volatility_measure > value) {
+  higher_threshold <- base_higher_threshold * 1.5  # Increasing the threshold for high volatility
+  lower_threshold <- base_lower_threshold * 1.5
+} else {
+  higher_threshold <- base_higher_threshold  # Keeping the base threshold for normal volatility
+  lower_threshold <- base_lower_threshold
+}
+
+# Applying the dynamic threshold to adjust signals based on predictions
+adjusted_signals <- ifelse(predictions > higher_threshold, 1, 
+                           ifelse(predictions < lower_threshold, -1, 0))  
 
 # Adjusting the length of sequences used in NN
 start_date_pos <- sequence_length + 1 # Correct start position
