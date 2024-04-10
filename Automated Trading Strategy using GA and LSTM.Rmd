@@ -13,6 +13,7 @@ output: pdf_document
 # Part 2: Overview of Data
 ### Step 2(a): Loading necessary packages
 ```{r}
+options(repos = c(CRAN = "https://cran.rstudio.com/"))
 necessary_packages <- c("GA", "quantmod", "TTR", "xts", "zoo", "PerformanceAnalytics", "dplyr", "reshape2", "tidyr", "ggplot2", "neuralnet", "rnn", "keras", "tensorflow")
 
 # Loop through each package to check if it's installed
@@ -36,7 +37,15 @@ library(neuralnet)
 library(rnn)
 library(keras)
 tensorflow::install_tensorflow(extra_packages = 'tensorflow-macos')
+library(reticulate)
+use_python("/Users/nisar/anaconda3/bin/python", required = TRUE)
 
+py_config()
+
+install.packages('tinytex')
+tinytex::install_tinytex((force = TRUE))  # Install TinyTeX
+
+tinytex:::is_tinytex()
 
 ```
 
@@ -110,224 +119,19 @@ tp_pips <- 60  # Take-profit in pips
 
 ``` 
 
-### Part 3(b): Model Development - NN
-#### Setting-up - LSTM Model
-```{r}
-# Setting seeds for reproducibility
-set.seed(42) # For R operations
-tensorflow::set_random_seed(42) # For TensorFlow operations
-K <- backend()
-K$clear_session() 
-
-#  Define the sequence length and features for clarity and flexibility
-sequence_length <- 50  # Number of time steps in each input sequence
-features <- 1  # Number of features per time step
-
-# Training Data (2011-2017)
-train_start_date <- as.Date("2011-01-01")
-train_end_date <- as.Date("2017-12-31")
-data_train <- window(data_clean, start = train_start_date, end = train_end_date)
-price_data_train <- Cl(data_train)
-scaled_data_train <- scale(price_data_train)
-
-# Checking length
-cat("Length of X_train Sequences:", dim(X_train)[1], "\n")
-
-# Validation Data (2018)
-validation_start_date <- as.Date("2018-01-01")
-validation_end_date <- as.Date("2018-12-31")
-data_validation <- window(data_clean, start = validation_start_date, end = validation_end_date)
-price_data_validation <- Cl(data_validation)
-# Scale validation data using training data parameters
-scaled_data_validation <- scale(price_data_validation, center = attr(scaled_data_train, "scaled:center"), scale = attr(scaled_data_train, "scaled:scale"))
 
 
-# Test Data (2019 Q1)
-test_start_date <- as.Date("2019-01-01")
-test_end_date <- as.Date("2019-03-31")
-data_test <- window(data_clean, start = test_start_date, end = test_end_date)
-price_data_test <- Cl(data_test)
-# Scale test data using training data parameters
-scaled_data_test <- scale(price_data_test, center = attr(scaled_data_train, "scaled:center"), scale = attr(scaled_data_train, "scaled:scale"))
-
-# Preparing sequences for Training, Validation, and Test datasets as per your original logic
-# Note: Ensure you prepare X_validation, Y_validation, X_test, and Y_test similarly
-prepare_sequences <- function(scaled_data, sequence_length) {
-  data_length <- length(scaled_data)
-  num_sequences <- data_length - sequence_length
-  
-  X <- array(dim = c(num_sequences, sequence_length, 1))  # features = 1 for simplicity
-  Y <- array(dim = c(num_sequences))
-  
-  for(i in 1:num_sequences) {
-    X[i,,] <- scaled_data[i:(i + sequence_length - 1),]
-    Y[i] <- scaled_data[i + sequence_length]
-  }
-  
-  list(X = X, Y = Y)
-}
-
-
-# Preparing sequences using the function
-sequences_train <- prepare_sequences(scaled_data_train, sequence_length)
-X_train <- sequences_train$X
-Y_train <- sequences_train$Y
-
-sequences_validation <- prepare_sequences(scaled_data_validation, sequence_length)
-X_validation <- sequences_validation$X
-Y_validation <- sequences_validation$Y
-
-sequences_test <- prepare_sequences(scaled_data_test, sequence_length)
-X_test <- sequences_test$X
-Y_test <- sequences_test$Y
-
-
-```
-
-#### Defining the LSTM model architecture and it's Trianing 
-```{r}
-model <- keras_model_sequential() %>%
-  layer_lstm(units = 50, input_shape = c(sequence_length, 1)) %>%
-  layer_dense(units = 1)
-
-# Compiling the Model
-model %>% compile(
-  optimizer = 'adam',
-  loss = 'mean_squared_error',
-  metrics = 'mean_absolute_error'
-)
-
-# Training the Model with Prepared Validation Data
-history <- model %>% fit(
-  X_train,
-  Y_train,
-  epochs = 100,
-  batch_size = 32,
-  validation_data = list(X_validation, Y_validation)  # Using prepared validation data
-)
-
-# Evaluating the Model on Test Data
-evaluation <- model %>% evaluate(X_test, Y_test)
-
-print(evaluation)
-
-```
-
-# GA for Hyperparameter Tunning
-
-```{r}
-# Fitness function using Adam optimizer
-fitness_function <- function(params) {
-  units <- round(params[1])
-  batch_size <- round(params[2])
-  learning_rate <- params[3]
- 
-  model <- keras_model_sequential() %>%
-    layer_lstm(units = units, input_shape = c(sequence_length, features)) %>%
-    layer_dense(units = 1)
- 
-  # Using the legacy Adam optimizer
-  optimizer <- optimizer_adam(learning_rate = learning_rate)
-   
-  model %>% compile(
-    optimizer = optimizer,
-    loss = 'mean_squared_error',
-    metrics = 'mean_absolute_error'
-  )
-   
-  result <- model %>% fit(
-    X_train,  
-    Y_train,
-    epochs = 5,  # Reduced epochs for quicker evaluation
-    batch_size = batch_size,
-    validation_data = list(X_validation, Y_validation),  # Updated to use validation data
-    verbose = 0  # No output to keep the process clean
-  )
-   
-  # Use the validation loss as the objective to minimize
-  min_loss <- min(result$metrics$val_loss)
-  return(-min_loss)  # GA minimizes the fitness function, so return negative loss
-}
-
-
-
-# Running GA with direct configuration
-ga_opt <- ga(
-  type = "real-valued",
-  fitness = fitness_function,
-  lower = c(units = 10, batch_size = 16, learning_rate = 0.0001),  # Minimum values for each parameter
-  upper = c(units = 100, batch_size = 128, learning_rate = 0.01),  # Maximum values for each parameter
-  names = c("units", "batch_size", "learning_rate"),
-  popSize = 10,  # Lower population size to reduce computational demand
-  maxiter = 10,  # Lower number of iterations for quicker results
-  monitor = NULL  # Adjust this if needed to control GA progress monitoring
-)
-
-# Best parameters found
-best_params <- ga_opt@solution
-cat("Best Parameters Found:\n")
-print(best_params)
-
-```
-
-
-# Optimized Parameters for LSTM
-```{r}
-# Setting seeds for reproducibility
-set.seed(42) # For R operations
-tensorflow::set_random_seed(42) # For TensorFlow operations
-K <- backend()
-K$clear_session()
-
-# Assuming the 'evaluation' variable holds the performance metrics of the initial model
-initial_loss <- evaluation[[1]]
-initial_mae <- evaluation[[2]]
-cat("Initial Model Loss: ", initial_loss, " - MAE: ", initial_mae, "\n")
-
-# Apply the optimized parameters found by the GA to train a new model
-optimized_units <- round(best_params[1, "units"])
-optimized_batch_size <- round(best_params[1, "batch_size"])
-optimized_learning_rate <- best_params[1, "learning_rate"]
-
-optimized_model <- keras_model_sequential() %>%
-  layer_lstm(units = optimized_units, input_shape = c(sequence_length, features)) %>%
-  layer_dense(units = 1)
-
-optimized_model %>% compile(
-  optimizer = optimizer_adam(learning_rate = optimized_learning_rate),
-  loss = 'mean_squared_error',
-  metrics = 'mean_absolute_error'
-)
-
-optimized_history <- optimized_model %>% fit(
-  X_train,
-  Y_train,
-  epochs = 100,  # Or adjust based on the initial model's training configuration
-  batch_size = optimized_batch_size,
-  validation_split = 0.2
-)
-
-# Evaluate the optimized model
-optimized_evaluation <- optimized_model %>% evaluate(X_test, Y_test)
-cat("\nOptimized Model Loss: ", optimized_evaluation[[1]], " - MAE: ", optimized_evaluation[[2]], "\n")
-
-# Compare the initial and optimized model performances
-cat("\nComparison:\n")
-cat("Initial Model Loss: ", initial_loss, " - MAE: ", initial_mae, "\n")
-cat("Optimized Model Loss: ", optimized_evaluation[[1]], " - MAE: ", optimized_evaluation[[2]], "\n")
-
-```
-
-
-
-# Part 4: Performance Overview (Training Data) - Trading Strategy and LSTM Model
-### Part 4(a): Calculating Performance Metrices for Trading Strategy 
 ```{r}
 # Initial Fixed Deposit
 initial_deposit <- 10000  # 10,000 GBP
 
 # Transaction Costs
 transaction_cost_pct <- 0.001  # 0.1% transaction cost per transaction
+
+# Checking length 
+print(length(signals))
+print(nrow(data_in_sample))
+
 
 # Aligning signals with data
 signals_xts <- xts(signals, order.by = index(data_in_sample))
@@ -372,6 +176,754 @@ for (i in 1:length(adjusted_returns_aligned)) {
     }
   }
 }
+
+```
+
+### Part 4(b): Using Buy and Hold as a Benchmark for Comparison
+```{r}
+# Calculating strategy returns by multiplying the shifted signals with adjusted returns
+strategyReturns <- shifted_signals_aligned * adjusted_returns_aligned
+strategyReturns <- na.omit(strategyReturns)  # Handling NA values
+
+# Calculating Cumulative Returns
+cumReturns <- cumprod(1 + strategyReturns) - 1
+totalReturns <- as.numeric(last(cumReturns))
+
+# Calculating Annual Returns based on the total returns and number of trading days
+num_days <- nrow(data_in_sample)  # Total number of days in the dataset
+annualReturns <- (1 + totalReturns) ^ (365 / num_days) - 1
+
+# Calculating max drawdown and Sharpe ratio
+maxDrawdownValue <- maxDrawdown(strategyReturns)
+sharpeRatio <- SharpeRatio.annualized(strategyReturns, Rf = 0, scale = 252)
+
+
+# Accessing the metrices for buy and hold as benchmark for comparison
+buyAndHoldReturns <- dailyReturn(Cl(data_in_sample))
+buyAndHoldCumReturns <- cumprod(1 + buyAndHoldReturns) - 1
+buyAndHoldTotalReturns <- as.numeric(xts::last(buyAndHoldCumReturns, 1))
+buyAndHoldAnnualReturns <- (1 + buyAndHoldTotalReturns) ^ (365 / num_days) - 1
+buyAndHoldMaxDrawdownValue <- maxDrawdown(buyAndHoldReturns)
+buyAndHoldSharpeRatio <- SharpeRatio.annualized(buyAndHoldReturns, Rf = 0, scale = 252)
+
+
+# Calculating total transactions cost, balance and profit/loss
+total_transactions_cost <- sum(abs(strategyReturns)) * transaction_cost_pct
+balance <- initial_deposit - total_transactions_cost
+final_balance <- balance * (1 + totalReturns)
+profit_or_loss <- final_balance - initial_deposit
+
+
+# Print Metrics
+print(paste("Strategy Total Returns:", totalReturns))
+print(paste("Buy-and-Hold Total Returns:", as.numeric(buyAndHoldTotalReturns)))
+
+print(paste("Strategy Annual Returns:", annualReturns))
+print(paste("Buy-and-Hold Annual Returns:", buyAndHoldAnnualReturns))
+
+print(paste("Strategy Maximum Drawdown:", maxDrawdown(strategyReturns)))
+print(paste("Buy-and-Hold Maximum Drawdown:", maxDrawdown(buyAndHoldReturns)))
+
+print(paste("Strategy Sharpe Ratio:", sharpeRatio))
+print(paste("Buy-and-Hold Sharpe Ratio:", buyAndHoldSharpeRatio))
+
+print(paste("Total Profit/Loss:", profit_or_loss))
+print(paste("Final Balance:", final_balance))
+
+```
+
+# Incorporating GA
+```{r}
+# Defining a fitness function for the GA optimization
+fitness_function <- function(params) {
+  shortMA_length <- round(params[1])
+  longMA_length <- round(params[2])
+  rsi_length <- round(params[3])
+  sl_pips <- params[4]
+  tp_pips <- params[5]
+  
+  shortMA <- SMA(Cl(data_in_sample), n = shortMA_length)
+  longMA <- SMA(Cl(data_in_sample), n = longMA_length)
+  rsi_val <- RSI(Cl(data_in_sample), n = rsi_length)
+  
+  # Generating signals based on MA crossover and RSI range
+  signals <- ifelse(shortMA > longMA & rsi_val > 30 & rsi_val < 70, 1, -1)
+  signals[is.na(signals)] <- 0 # Handling initial NA values due to MA calculation
+  
+  # Shifting signals to simulate next day trading
+  signals <- lag.xts(signals, order.by = index(data_in_sample), k = -1)
+  signals <- na.omit(signals)
+  
+  # Calculating daily returns
+  daily_returns <- na.omit(Return.calculate(Cl(data_in_sample)))
+  
+  # Align signals and returns
+  aligned_returns <- merge(daily_returns, signals, join = "inner")
+  
+  # Applying the SL/TP logic
+  adjusted_returns <- aligned_returns[,1]
+  positions <- aligned_returns[,2]
+  
+  for (i in seq_along(adjusted_returns)) {
+    if (positions[i] == 1) { # Buy signal logic
+      adjusted_returns[i] <- min(max(adjusted_returns[i], -sl_pips / 10000), tp_pips / 10000)
+    } else if (positions[i] == -1) { # Sell signal logic
+      adjusted_returns[i] <- max(min(adjusted_returns[i], tp_pips / 10000), -sl_pips / 10000)
+    }
+  }
+  
+  # Calculating strategy metrics
+  strategy_returns <- xts(adjusted_returns * positions, order.by = index(aligned_returns))
+  total_return <- as.numeric(last(cumprod(1 + strategy_returns)) - 1)
+  
+  return(total_return) # The objective is to maximize the total return
+}
+
+# Early stopping monitor function
+early_stopping_monitor <- function(object) {
+  static <- ifelse(exists(".gaStatic"), get(".gaStatic"), list())
+  
+  # Number of generations with no improvement to trigger early stopping
+  patience <- 15
+  
+  if (!is.null(static$bestFitness)) {
+    if (object@fitnessValue[which.min(object@fitnessValue)] <= static$bestFitness) {
+      static$noChangeGen <- static$noChangeGen + 1
+    } else {
+      static$noChangeGen <- 0
+      static$bestFitness <- object@fitnessValue[which.min(object@fitnessValue)]
+    }
+  } else {
+    static$bestFitness <- object@fitnessValue[which.min(object@fitnessValue)]
+    static$noChangeGen <- 0
+  }
+  
+  if (static$noChangeGen >= patience) {
+    cat(sprintf("\nEarly stopping triggered after %d generations without improvement\n", patience))
+    object@solution <- object@population[which.min(object@fitnessValue), , drop = FALSE]
+    object@solutionFitness <- min(object@fitnessValue)
+    assign(".gaStop", TRUE, envir = .GlobalEnv)
+  }
+  
+  assign(".gaStatic", static, envir = .GlobalEnv)
+  
+  # GA monitor
+  gaMonitor(object)
+}
+
+# Running the GA optimization with early stopping
+ga_results <- ga(type = "real-valued",
+                 fitness = fitness_function,
+                 lower = c(5, 30, 10, 20, 40), # Parameter lower bounds
+                 upper = c(50, 100, 30, 100, 200), # Parameter upper bounds
+                 popSize = 50,
+                 maxiter = 100,
+                 monitor = early_stopping_monitor) 
+
+# Extracting the best parameters
+best_params <- ga_results@solution
+
+print(best_params)
+
+
+```
+# Performance Metrics after GA Optimization
+```{r}
+# Optimized strategy with the best parameters from GA
+optimized_shortMA_length <- round(best_params[1])
+optimized_longMA_length <- round(best_params[2])
+optimized_rsi_length <- round(best_params[3])
+optimized_sl_pips <- best_params[4]
+optimized_tp_pips <- best_params[5]
+
+
+optimized_shortMA <- SMA(Cl(data_in_sample), n = optimized_shortMA_length)
+optimized_longMA <- SMA(Cl(data_in_sample), n = optimized_longMA_length)
+optimized_rsi <- RSI(Cl(data_in_sample), n = optimized_rsi_length)
+
+optimized_signals <- ifelse(optimized_shortMA > optimized_longMA & optimized_rsi > 30 & optimized_rsi < 70, 1, -1)
+optimized_signals[is.na(optimized_signals)] <- 0
+
+optimized_signals <- lag.xts(optimized_signals, order.by = index(data_in_sample), k = -1)
+optimized_signals <- na.omit(optimized_signals)
+
+optimized_daily_returns <- na.omit(Return.calculate(Cl(data_in_sample)))
+optimized_aligned_returns <- merge(optimized_daily_returns, optimized_signals, join = "inner")
+
+optimized_adjusted_returns <- optimized_aligned_returns[,1]
+optimized_positions <- optimized_aligned_returns[,2]
+
+for (i in seq_along(optimized_adjusted_returns)) {
+  if (optimized_positions[i] == 1) {
+    optimized_adjusted_returns[i] <- min(max(optimized_adjusted_returns[i], -optimized_sl_pips / 10000), optimized_tp_pips / 10000)
+  } else if (optimized_positions[i] == -1) {
+    optimized_adjusted_returns[i] <- max(min(optimized_adjusted_returns[i], optimized_tp_pips / 10000), -optimized_sl_pips / 10000)
+  }
+}
+
+optimized_strategy_returns <- xts(optimized_adjusted_returns * optimized_positions, order.by = index(optimized_aligned_returns))
+
+# Calculating metrics for the optimized strategy
+optimized_total_returns <- as.numeric(last(cumprod(1 + optimized_strategy_returns)) - 1)
+optimized_annual_returns <- (1 + optimized_total_returns) ^ (365 / nrow(data_in_sample)) - 1
+optimized_max_drawdown <- maxDrawdown(optimized_strategy_returns)
+optimized_sharpe_ratio <- SharpeRatio.annualized(optimized_strategy_returns, Rf = 0, scale = 252)
+
+# Calculating total transaction cost, profit or loss, and final balance for Optimized Strategy
+optimized_transactions_cost <- sum(abs(optimized_strategy_returns)) * transaction_cost_pct * initial_deposit
+optimized_final_balance <- initial_deposit + initial_deposit * optimized_total_returns - optimized_transactions_cost
+optimized_profit_or_loss <- optimized_final_balance - initial_deposit
+
+# Printing metrics for Traditional Trading Strategy
+cat("Traditional Trading Strategy Metrics:\n")
+cat("Total Returns: ", totalReturns, "\n")
+cat("Annual Returns: ", annualReturns, "\n")
+cat("Max Drawdown: ", maxDrawdown(strategyReturns), "\n")
+cat("Sharpe Ratio: ", sharpeRatio, "\n")
+cat("Total Profit/Loss: ", profit_or_loss, "\n")
+cat("Final Balance: ", final_balance, "\n\n")
+
+# Printing metrics for GA Optimized Trading Strategy
+cat("GA Optimized Trading Strategy Metrics:\n")
+cat("Total Returns: ", optimized_total_returns, "\n")
+cat("Annual Returns: ", optimized_annual_returns, "\n")
+cat("Max Drawdown: ", maxDrawdown(optimized_strategy_returns), "\n")
+cat("Sharpe Ratio: ", optimized_sharpe_ratio, "\n")
+cat("Total Profit/Loss: ", optimized_profit_or_loss, "\n")
+cat("Final Balance: ", optimized_final_balance, "\n")
+
+```
+
+
+# Incorporating NN to Further Optimize Trading Strategy  
+# Data Pre-processing for LSTM
+```{r}
+# Training Data (2011-2017)
+train_start_date <- as.Date("2011-01-01")
+train_end_date <- as.Date("2017-12-31")
+
+# Validation Data (2018)
+validation_start_date <- as.Date("2018-01-01")
+validation_end_date <- as.Date("2018-12-31")
+
+# Test Data (2019)
+test_start_date <- as.Date("2019-01-01")
+test_end_date <- as.Date("2019-12-31")
+
+data_train <- window(data_clean, start = train_start_date, end = train_end_date)
+data_validation <- window(data_clean, start = validation_start_date, end = validation_end_date)
+data_test <- window(data_clean, start = test_start_date, end = test_end_date)
+
+# Function to preprocess data
+preprocess_data <- function(data) {
+  close_prices <- Cl(data)
+  scaled_close_prices <- scale(close_prices)
+  optimized_sma_short <- SMA(scaled_close_prices, n=round(best_params[1]))
+  optimized_sma_long <- SMA(scaled_close_prices, n=round(best_params[2]))
+  optimized_rsi <- RSI(scaled_close_prices, n=round(best_params[3]))
+  features <- cbind(scaled_close_prices, optimized_sma_short, optimized_sma_long, optimized_rsi)
+  features <- na.omit(features)
+  
+  sequence_length <- 20
+  X <- list()
+  y <- list()
+  for(i in 1:(nrow(features) - sequence_length)) {
+    X[[i]] <- features[(i:(i + sequence_length - 1)), ]
+    y[[i]] <- features[(i + sequence_length), 1]
+  }
+  X <- array(unlist(X), dim = c(length(X), sequence_length, ncol(features)))
+  y <- unlist(y)
+  
+  return(list(X = X, Y = y))
+}
+
+# Preprocessing data for each set
+train_data <- preprocess_data(data_train)
+validation_data <- preprocess_data(data_validation)
+test_data <- preprocess_data(data_test)
+```
+
+
+
+# Defining the LSTM Model Architecture and its Training
+```{r}
+model <- keras_model_sequential() %>%
+  layer_lstm(units = 50, input_shape = c(sequence_length, ncol(features)), return_sequences = TRUE) %>%
+  layer_dropout(rate = 0.2) %>%
+  layer_lstm(units = 25, return_sequences = FALSE) %>%
+  layer_dropout(rate = 0.2) %>%
+  layer_dense(units = 1)
+
+model %>% compile(
+  loss = 'mse',
+  optimizer = optimizer_adam(),
+  metrics = c('mae')
+)
+
+
+# Training the model using the training set and validate using the validation set
+history <- model %>% fit(
+  train_data$X, train_data$Y,
+  epochs = 100,
+  batch_size = 32,
+  validation_data = list(validation_data$X, validation_data$Y)
+)
+```
+
+# Evaluating LSTM Model's Performnace 
+```{r}
+# Evaluating the model on the test data
+test_evaluation <- model %>% evaluate(
+  test_data$X,
+  test_data$Y
+)
+
+# Printing the results
+cat("Test Loss:", test_evaluation[[1]], "\n")
+cat("Test MAE:", test_evaluation[[2]], "\n")
+
+```
+
+
+# Integrating LSTM into Trading Strategy:
+```{r}
+# Generating predictions for the in-sample data
+predictions <- predict(model, train_data$X)
+
+# Defining a threshold for action
+threshold <- 0.2 
+
+# Adjusting signals based on predictions
+adjusted_signals <- ifelse(predictions > threshold, 1, 
+                          ifelse(predictions < threshold, -1, 0))
+
+# Adjusting the length of sequences used in NN
+start_date_pos <- sequence_length + 1 # Correct start position
+end_date_pos <- start_date_pos + length(adjusted_signals) - 1 # Correct end position
+
+# Correcting date sequence to match the adjusted signals
+corrected_date_sequence <- index(data_in_sample)[start_date_pos:end_date_pos]
+
+# Creating an xts object for adjusted signals
+adjusted_signals_xts <- xts(adjusted_signals, order.by=corrected_date_sequence)
+
+# Aligning daily returns with adjusted signals
+daily_returns_aligned <- daily_returns[start_date_pos:end_date_pos]
+
+if(length(adjusted_signals) != length(daily_returns_aligned)) {
+  stop("Adjusted signals and daily returns do not align in length.")
+}
+
+# Calculating returns with adjusted signals
+aligned_returns <- merge(daily_returns_aligned, adjusted_signals_xts, join = "inner")
+adjusted_daily_returns <- aligned_returns[,1] * aligned_returns[,2]
+
+# Transaction costs
+transaction_costs <- abs(diff(c(0, aligned_returns[,2]))) * transaction_cost_pct
+adjusted_daily_returns <- adjusted_daily_returns - transaction_costs
+
+if(any(is.na(adjusted_daily_returns))) {
+  adjusted_daily_returns[is.na(adjusted_daily_returns)] <- 0
+}
+
+# Calculating Cumulative Returns for NN Optimized Strategy
+cumReturns_NN_optimized <- cumprod(1 + adjusted_daily_returns) - 1
+
+# Checking for NAs
+if(any(is.na(cumReturns_NN_optimized))) {
+  stop("NA values found in cumulative returns calculation.")
+}
+
+totalReturns_NN_optimized <- as.numeric(last(cumReturns_NN_optimized))
+annualReturns_NN_optimized <- (1 + totalReturns_NN_optimized) ^ (365 / nrow(data_in_sample)) - 1
+
+# Calculating Max Drawdown and Sharpe Ratio for NN Optimized Strategy
+maxDrawdown_NN_optimized <- maxDrawdown(adjusted_daily_returns)
+sharpeRatio_NN_optimized <- SharpeRatio.annualized(adjusted_daily_returns, Rf = 0, scale = 252)
+
+# Calculating total transaction cost, profit or loss, and final balance for NN Optimized Strategy
+nn_optimized_transactions_cost <- sum(abs(adjusted_daily_returns)) * transaction_cost_pct * initial_deposit
+nn_optimized_final_balance <- initial_deposit * (1 + totalReturns_NN_optimized) - nn_optimized_transactions_cost
+nn_optimized_profit_or_loss <- nn_optimized_final_balance - initial_deposit
+
+
+# Printing metrics for NN Optimized Trading Strategy
+cat("NN Optimized Trading Strategy Metrics:\n")
+cat("Total Returns: ", totalReturns_NN_optimized, "\n")
+cat("Annual Returns: ", annualReturns_NN_optimized, "\n")
+cat("Max Drawdown: ", maxDrawdown_NN_optimized, "\n") 
+cat("Sharpe Ratio: ", sharpeRatio_NN_optimized, "\n")
+cat("Total Profit/Loss: ", nn_optimized_profit_or_loss, "\n")
+cat("Final Balance: ", nn_optimized_final_balance, "\n")
+```
+
+
+# Performnace Metrics after NN Optimized
+```{r}
+# Assuming adjusted_signals has one value per day after the first 'sequence_length' observations in 'data_in_sample'
+adjusted_signals_length <- length(adjusted_signals)
+data_sample_length <- length(index(data_in_sample))
+
+# The start index for adjusted_signals within data_in_sample
+start_index_for_signals <- data_sample_length - adjusted_signals_length + 1
+
+# Create the adjusted_signals_xts with correct alignment
+adjusted_signals_xts <- xts(adjusted_signals, order.by=index(data_in_sample)[start_index_for_signals:data_sample_length])
+
+# Calculating Returns with Adjusted Signals
+daily_returns <- dailyReturn(Cl(data_in_sample))
+aligned_returns <- merge(daily_returns, adjusted_signals_xts, join = "inner")
+adjusted_daily_returns <- aligned_returns[,1] * aligned_returns[,2]
+
+# Transaction costs
+transaction_costs <- abs(diff(aligned_returns[,2])) * transaction_cost_pct
+adjusted_daily_returns <- adjusted_daily_returns - transaction_costs
+
+# Calculating Cumulative Returns for NN Optimized Strategy
+cumReturns_NN_optimized <- cumprod(1 + adjusted_daily_returns) - 1
+totalReturns_NN_optimized <- as.numeric(last(cumReturns_NN_optimized))
+annualReturns_NN_optimized <- (1 + totalReturns_NN_optimized) ^ (365 / nrow(data_in_sample)) - 1
+
+# Calculating Max Drawdown and Sharpe Ratio for NN Optimized Strategy
+maxDrawdown_NN_optimized <- maxDrawdown(adjusted_daily_returns)
+sharpeRatio_NN_optimized <- SharpeRatio.annualized(adjusted_daily_returns, Rf = 0, scale = 252)
+
+# Print Metrics for NN Optimized Trading Strategy
+cat("NN Optimized Trading Strategy Metrics:\n")
+cat("Total Returns: ", totalReturns_NN_optimized, "\n")
+cat("Annual Returns: ", annualReturns_NN_optimized, "\n")
+cat("Max Drawdown: ", maxDrawdown_NN_optimized$drawdown, "\n") 
+cat("Sharpe Ratio: ", sharpeRatio_NN_optimized@annualized, "\n")
+
+```
+
+
+
+### Part 3(b): Model Development - NN
+#### Setting-up - LSTM Model
+```{r}
+# Setting seeds for reproducibility
+set.seed(42) # For R operations
+tensorflow::set_random_seed(42) # For TensorFlow operations
+K <- backend()
+K$clear_session() 
+
+#  Define the sequence length and features for clarity and flexibility
+sequence_length <- 50  # Number of time steps in each input sequence
+features <- 1  # Number of features per time step
+
+# Training Data (2011-2017)
+train_start_date <- as.Date("2011-01-01")
+train_end_date <- as.Date("2017-12-31")
+data_train <- window(data_clean, start = train_start_date, end = train_end_date)
+price_data_train <- Cl(data_train)
+scaled_data_train <- scale(price_data_train)
+
+# Checking length
+cat("Length of X_train Sequences:", dim(X_train)[1], "\n")
+
+# Validation Data (2018)
+validation_start_date <- as.Date("2018-01-01")
+validation_end_date <- as.Date("2018-12-31")
+data_validation <- window(data_clean, start = validation_start_date, end = validation_end_date)
+price_data_validation <- Cl(data_validation)
+# Scale validation data using training data parameters
+scaled_data_validation <- scale(price_data_validation, center = attr(scaled_data_train, "scaled:center"), scale = attr(scaled_data_train, "scaled:scale"))
+
+#Change
+# Test Data (2019)
+test_start_date <- as.Date("2019-01-01")
+test_end_date <- as.Date("2019-12-31")
+data_test <- window(data_clean, start = test_start_date, end = test_end_date)
+price_data_test <- Cl(data_test)
+# Scale test data using training data parameters
+scaled_data_test <- scale(price_data_test, center = attr(scaled_data_train, "scaled:center"), scale = attr(scaled_data_train, "scaled:scale"))
+
+# Preparing sequences for Training, Validation, and Test datasets as per your original logic
+# Note: Ensure you prepare X_validation, Y_validation, X_test, and Y_test similarly
+prepare_sequences <- function(scaled_data, sequence_length) {
+  data_length <- length(scaled_data)
+  num_sequences <- data_length - sequence_length
+  
+  X <- array(dim = c(num_sequences, sequence_length, 1))  # features = 1 for simplicity
+  Y <- array(dim = c(num_sequences))
+  
+  for(i in 1:num_sequences) {
+    X[i,,] <- scaled_data[i:(i + sequence_length - 1),]
+    Y[i] <- scaled_data[i + sequence_length]
+  }
+  
+  list(X = X, Y = Y)
+}
+
+
+# Preparing sequences using the function
+sequences_train <- prepare_sequences(scaled_data_train, sequence_length)
+X_train <- sequences_train$X
+Y_train <- sequences_train$Y
+
+sequences_validation <- prepare_sequences(scaled_data_validation, sequence_length)
+X_validation <- sequences_validation$X
+Y_validation <- sequences_validation$Y
+
+sequences_test <- prepare_sequences(scaled_data_test, sequence_length)
+X_test <- sequences_test$X
+Y_test <- sequences_test$Y
+
+
+```
+
+#### Defining the LSTM model architecture and it's Trianing 
+```{r}
+model <- keras_model_sequential() %>%
+  layer_lstm(units = 100, return_sequences = TRUE, input_shape = c(sequence_length, 1)) %>%
+  layer_dropout(rate = 0.2) %>%
+  layer_lstm(units = 50) %>%
+  layer_dropout(rate = 0.2) %>%
+  layer_dense(units = 1)
+
+model %>% compile(
+  optimizer = optimizer_adam(learning_rate = 0.001),
+  loss = 'mean_squared_error',
+  metrics = 'mean_absolute_error'
+)
+
+early_stopping <- callback_early_stopping(
+  monitor = "val_loss", # Monitor the validation loss
+  patience = 15, # Number of epochs with no improvement after which training will be stopped
+  restore_best_weights = TRUE # Restores model weights from the epoch with the best value of the monitored quantity
+)
+
+history <- model %>% fit(
+  X_train,
+  Y_train,
+  epochs = 100,
+  batch_size = 32,
+  validation_data = list(X_validation, Y_validation),
+  callbacks = list(early_stopping)
+)
+
+
+# Evaluating the Model on Test Data
+evaluation <- model %>% evaluate(X_test, Y_test)
+
+print(evaluation)
+
+```
+
+# GA for Hyperparameter Tunning
+```{r}
+library(keras)
+tensorflow::install_tensorflow(extra_packages = 'tensorflow-macos')
+```
+
+```{r}
+# Fitness function using Adam optimizer
+fitness_function <- function(params) {
+  units <- round(params[1])
+  batch_size <- round(params[2])
+  learning_rate <- params[3]
+ 
+  model <- keras_model_sequential() %>%
+    layer_lstm(units = units, input_shape = c(sequence_length, features)) %>%
+    layer_dense(units = 1)
+ 
+  # Using the legacy Adam optimizer
+  optimizer <- optimizer_adam(learning_rate = learning_rate)
+   
+  model %>% compile(
+    optimizer = optimizer,
+    loss = 'mean_squared_error',
+    metrics = 'mean_absolute_error'
+  )
+   
+  
+  result <- model %>% fit(
+    X_train,  
+    Y_train,
+    epochs = 5,  # Reduced epochs for quicker evaluation
+    batch_size = batch_size,
+    validation_data = list(X_validation, Y_validation),  # Updated to use validation data
+    verbose = 0  # No output to keep the process clean
+  )
+   
+  # Use the validation loss as the objective to minimize
+  min_loss <- min(result$metrics$val_loss)
+  return(-min_loss)  # GA minimizes the fitness function, so return negative loss
+}
+
+
+custom_ga_monitor <- function(obj) {
+  # Extract the current best fitness value
+  current_best_fitness <- min(obj@fitnessValue)
+  
+  # Check if the best fitness value is Inf or NA and print a detailed message
+  if (is.infinite(current_best_fitness)) {
+    cat(sprintf("Iteration: %d, Warning: Best fitness value is Inf. Check for errors in the fitness function.\n", obj@iter))
+  } else if (is.na(current_best_fitness)) {
+    cat(sprintf("Iteration: %d, Warning: Best fitness value is NA. Ensure the fitness function returns valid values.\n", obj@iter))
+  } else {
+    # If the fitness value is valid, print it normally
+    cat(sprintf("Iteration: %d, Best Fitness: %f\n", obj@iter, current_best_fitness))
+  }
+}
+
+
+
+# Running GA with direct configuration
+ga_opt <- ga(
+  type = "real-valued",
+  fitness = fitness_function,
+  lower = c(units = 10, batch_size = 16, learning_rate = 0.0001),  # Minimum values for each parameter
+  upper = c(units = 100, batch_size = 128, learning_rate = 0.01),  # Maximum values for each parameter
+  names = c("units", "batch_size", "learning_rate"),
+  popSize = 10,  # Lower population size to reduce computational demand
+  maxiter = 10,  # Lower number of iterations for quicker results
+  monitor = custom_ga_monitor # Adjust this if needed to control GA progress monitoring
+)
+
+# Best parameters found
+best_params <- ga_opt@solution
+cat("Best Parameters Found:\n")
+print(best_params)
+
+
+```
+
+
+# Optimized Parameters for LSTM
+```{r}
+# Setting seeds for reproducibility
+set.seed(42) # For R operations
+tensorflow::set_random_seed(42) # For TensorFlow operations
+K <- backend()
+K$clear_session()
+
+# Initial model evaluation details
+initial_loss <- evaluation[[1]]
+initial_mae <- evaluation[[2]]
+cat("Initial Model Loss: ", initial_loss, " - MAE: ", initial_mae, "\n")
+
+# Apply the optimized parameters
+optimized_units_first_lstm <- round(best_params[1, "units"])
+optimized_units_second_lstm <- 50 # Assuming the second LSTM units are fixed or found optimal
+optimized_batch_size <- round(best_params[1, "batch_size"])
+optimized_learning_rate <- best_params[1, "learning_rate"]
+
+# Optimized model with architecture adapted from the new LSTM code
+optimized_model <- keras_model_sequential() %>%
+  layer_lstm(units = optimized_units_first_lstm, return_sequences = TRUE, input_shape = c(sequence_length, 1)) %>%
+  layer_dropout(rate = 0.2) %>%
+  layer_lstm(units = optimized_units_second_lstm) %>%
+  layer_dropout(rate = 0.2) %>%
+  layer_dense(units = 1)
+
+optimized_model %>% compile(
+  optimizer = optimizer_adam(learning_rate = optimized_learning_rate),
+  loss = 'mean_squared_error',
+  metrics = 'mean_absolute_error'
+)
+
+# Train the optimized model
+optimized_history <- optimized_model %>% fit(
+  X_train,
+  Y_train,
+  epochs = 100,  # Adjust based on initial model's training configuration or further tuning
+  batch_size = optimized_batch_size,
+  validation_data = list(X_validation, Y_validation) # Using direct validation data
+)
+
+# Evaluate the optimized model on test data
+optimized_evaluation <- optimized_model %>% evaluate(X_test, Y_test)
+cat("\nOptimized Model Loss: ", optimized_evaluation[[1]], " - MAE: ", optimized_evaluation[[2]], "\n")
+
+# Compare initial and optimized model performances
+cat("\nComparison:\n")
+cat("Initial Model Loss: ", initial_loss, " - MAE: ", initial_mae, "\n")
+cat("Optimized Model Loss: ", optimized_evaluation[[1]], " - MAE: ", optimized_evaluation[[2]], "\n")
+```
+
+
+
+# Part 4: Performance Overview (Training Data) - Trading Strategy and LSTM Model
+### Part 4(a): Calculating Performance Metrices for Trading Strategy
+```{r}
+ # Spiting the data for in-sample testing
+split_date <- as.Date("2019-12-31")
+data_in_sample <- data_clean[index(data_clean) <= split_date]
+
+# Calculating Moving Averages
+shortMA <- SMA(Cl(data_in_sample), n=10)  # 10-day short-term moving average
+longMA <- SMA(Cl(data_in_sample), n=50)   # 50-day long-term moving average
+
+# Calculating RSI
+rsi <- RSI(Cl(data_in_sample), n=14)  # 14-days RSI for overbought/oversold conditions
+
+# Generating Trading Signals with RSI condition
+signals <- ifelse(shortMA > longMA & rsi > 30 & rsi < 70, 1, 
+                  ifelse(shortMA < longMA & rsi > 30 & rsi < 70, -1, 0))
+
+# Risk Managemnet - Defining SL and TP levels (as fixed pip values)
+sl_pips <- 30  # Stop-loss in pips
+tp_pips <- 60  # Take-profit in pips
+```
+
+```{r}
+# Initial Fixed Deposit
+initial_deposit <- 10000  # 10,000 GBP
+
+# Transaction Costs
+transaction_cost_pct <- 0.001  # 0.1% transaction cost per transaction
+
+# Checking length 
+print(length(signals))
+print(nrow(data_in_sample))
+
+
+# Aligning signals with data
+signals_xts <- xts(signals, order.by = index(data_in_sample))
+
+# Shifting signals for next day's execution
+shifted_signals <- xts(coredata(signals_xts)[-1, ], order.by = index(signals_xts)[-1])
+
+# Calculating Returns
+daily_returns <- dailyReturn(Cl(data_in_sample))
+aligned_returns <- daily_returns[-1]  # To align with shifted_signals
+
+# Initializing adjusted returns vector
+adjusted_returns <- aligned_returns
+
+# Aligniing data and handling missing values
+min_length <- min(length(shifted_signals), length(aligned_returns))
+shifted_signals_aligned <- shifted_signals[1:min_length]
+adjusted_returns_aligned <- aligned_returns[1:min_length]
+
+# Calculating adjusted returns based on SL and TP
+adjusted_returns <- aligned_returns
+
+# Calculating strategy returns by adjusting returns based on the SL and TP conditions
+for (i in 1:length(adjusted_returns_aligned)) {
+  if (!is.na(shifted_signals_aligned[i])) {
+    if (shifted_signals_aligned[i] == 1) {  # Buy signal
+      if (adjusted_returns_aligned[i] < -sl_pips / 10000) {  # If loss exceeds SL
+        adjusted_returns_aligned[i] <- -sl_pips / 10000
+      } else if (adjusted_returns_aligned[i] > tp_pips / 10000) {  # If profit exceeds TP
+        adjusted_returns_aligned[i] <- tp_pips / 10000
+      }
+      # Applying transaction cost
+      adjusted_returns_aligned[i] <- adjusted_returns_aligned[i] - transaction_cost_pct
+    } else if (shifted_signals_aligned[i] == -1) {  # Sell signal
+      if (adjusted_returns_aligned[i] > sl_pips / 10000) {  # If loss exceeds SL
+        adjusted_returns_aligned[i] <- sl_pips / 10000
+      } else if (adjusted_returns_aligned[i] < -tp_pips / 10000) {  # If profit exceeds TP
+        adjusted_returns_aligned[i] <- -tp_pips / 10000
+      }
+      # Applying transaction cost
+      adjusted_returns_aligned[i] <- adjusted_returns_aligned[i] - transaction_cost_pct
+    }
+  }
+}
+
 ```
 
 ### Part 4(b): Using Buy and Hold as a Benchmark for Comparison
@@ -517,6 +1069,10 @@ cat("Final Validation Loss:", final_val_loss, "\n")
 cat("Final Training MAE:", final_train_mae, "\n")
 cat("Final Validation MAE:", final_val_mae, "\n")
 ```
+
+
+
+
 # Part (5): Backtesting and Model Performance (Test Data)
 ### Part (5a): Out of Sample Backtesting for Trading Strategy
 ```{r}
@@ -640,9 +1196,195 @@ cat("Test MAE:", test_mae, "\n")
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+# LSTM Based Straegy Tester
 # LSTM into Trading Strategy 
+
+## New code
 ```{r}
-# Generate predictions on the in-sample data (for trading signal generation)
+# Define the trading universe and time frame
+split_date <- as.Date("2019-12-31")
+data_in_sample <- data_clean[index(data_clean) <= split_date]
+
+# Calculate Technical Indicators: Moving Averages and RSI
+shortMA <- SMA(Cl(data_in_sample), n=10)  # 10-day SMA
+longMA <- SMA(Cl(data_in_sample), n=50)   # 50-day SMA
+rsi <- RSI(Cl(data_in_sample), n=14)      # 14-day RSI
+
+# Generate Traditional Trading Signals
+traditional_signals <- ifelse(shortMA > longMA & rsi > 30 & rsi < 70, 1, 
+                              ifelse(shortMA < longMA & rsi > 30 & rsi < 70, -1, 0))
+
+# Prepare data for LSTM predictions and predict
+lstm_predictions_in_sample <- predict(optimized_model, X_train)
+
+# Dynamically determine the threshold based on the distribution of predictions
+threshold <- mean(lstm_predictions_in_sample) + sd(lstm_predictions_in_sample)
+lstm_signals_in_sample <- ifelse(lstm_predictions_in_sample > threshold, 1, 
+                                 ifelse(lstm_predictions_in_sample < -threshold, -1, 0))
+
+# Integration of LSTM predictions with traditional signals
+confidence_scores <- abs(lstm_predictions_in_sample)
+len_diff <- length(traditional_signals) - length(confidence_scores)
+confidence_scores_padded <- if(len_diff > 0) { c(rep(NA, len_diff), confidence_scores) } else { confidence_scores }
+
+scaled_signals <- ifelse(!is.na(confidence_scores_padded), 
+                         traditional_signals * (confidence_scores_padded / max(confidence_scores_padded, na.rm = TRUE)), 
+                         NA)
+
+# Convert scaled_signals to xts for alignment with market data
+scaled_signals_xts <- xts(scaled_signals, order.by=index(data_in_sample))
+
+# Next Day Execution (Lagging Signals)
+shifted_signals <- lag.xts(scaled_signals_xts, k=-1)
+
+# Calculate Daily Returns and Adjust with Dynamic SL, TP based on ATR
+atr <- ATR(HLC(data_in_sample), n=14)
+sl_atr_multiplier <- 1.5
+tp_atr_multiplier <- 3
+sl_levels <- atr$atr * sl_atr_multiplier / 10000  # Adjusted for price level
+tp_levels <- atr$atr * tp_atr_multiplier / 10000  # Adjusted for price level
+
+daily_returns <- dailyReturn(Cl(data_in_sample))
+aligned_returns <- merge(daily_returns, shifted_signals, join='inner')
+
+adjusted_returns <- sapply(1:nrow(aligned_returns), function(i) {
+  signal <- aligned_returns[i, 2]
+  ret <- aligned_returns[i, 1]
+  sl_level <- sl_levels[i]
+  tp_level <- tp_levels[i]
+  
+  # Check for NA in signal
+  if(is.na(signal)) return(0)  # Skip the day or handle as per strategy
+  
+  if(signal == 1) {  # Buy signal
+    ret_adj <- pmin(pmax(ret, -sl_level), tp_level) - 0.001  # Assuming 0.1% transaction cost
+  } else if(signal == -1) {  # Sell signal
+    ret_adj <- pmax(pmin(ret, tp_level), -sl_level) - 0.001  # Assuming 0.1% transaction cost
+  } else {
+    ret_adj <- 0
+  }
+  return(ret_adj)
+})
+
+# Calculating Strategy Performance
+strategyReturns_lstm <- xts(adjusted_returns, order.by=index(aligned_returns))
+strategyReturns_lstm[is.na(strategyReturns)] <- 0  # Replace NA with 0 for calculation
+cumulativeReturns_lstm <- cumprod(1 + strategyReturns_lstm) - 1
+
+totalReturn_lstm <- last(cumulativeReturns_lstm)
+annualReturn_lstm <- (1 + totalReturn)^(365 / nrow(strategyReturns_lstm)) - 1
+maxDrawdownValue_lstm <- maxDrawdown(strategyReturns_lstm)
+sharpeRatioValue_lstm <- SharpeRatio.annualized(strategyReturns_lstm, Rf = 0, scale = 252)
+
+# Output Performance Metrics
+cat("Strategy Cumulative Return: ", totalReturn_lstm, "\n")
+cat("Strategy Annual Return: ", annualReturn_lstm, "\n")
+cat("Strategy Max Drawdown: ", maxDrawdownValue_lstm, "\n")
+cat("Strategy Sharpe Ratio: ", sharpeRatioValue_lstm, "\n")
+
+```
+
+```{r}
+# Define the trading universe and time frame
+split_date <- as.Date("2019-12-31")
+data_in_sample <- data_clean[index(data_clean) <= split_date]
+
+# Calculate Technical Indicators: Moving Averages and RSI
+shortMA <- SMA(Cl(data_in_sample), n=10)  # 10-day SMA
+longMA <- SMA(Cl(data_in_sample), n=50)   # 50-day SMA
+rsi <- RSI(Cl(data_in_sample), n=14)      # 14-day RSI
+
+# Generate Traditional Trading Signals
+traditional_signals <- ifelse(shortMA > longMA & rsi > 30 & rsi < 70, 1, 
+                              ifelse(shortMA < longMA & rsi > 30 & rsi < 70, -1, 0))
+
+# Defining SL and TP levels
+sl_pips <- 30
+tp_pips <- 60
+
+# LSTM Model Predictions
+lstm_predictions_in_sample <- optimized_model %>% predict(X_train)
+# Dynamically determine the threshold based on the distribution of predictions
+threshold <- mean(lstm_predictions_in_sample) + sd(lstm_predictions_in_sample)
+lstm_signals_in_sample <- ifelse(lstm_predictions_in_sample > threshold, 1, 
+                                 ifelse(lstm_predictions_in_sample < -threshold, -1, 0))
+
+# Ensure alignment of LSTM signals with traditional signals
+length_original_signals <- length(traditional_signals)
+length_lstm_signals <- length(lstm_signals_in_sample)
+start_index <- length_original_signals - length_lstm_signals + 1
+adjusted_signals <- traditional_signals[start_index:length_original_signals]
+
+# Improved Signal Integration: Filter Traditional Signals with LSTM Signals
+final_signals <- ifelse(lstm_signals_in_sample == adjusted_signals, adjusted_signals, 0)
+
+# Convert final_signals to xts for alignment with market data
+final_signals_xts <- xts(final_signals, order.by=index(data_in_sample)[start_index:length_original_signals])
+
+# Next Day Execution (Lagging Signals)
+shifted_signals <- lag.xts(final_signals_xts, -1)
+
+
+# Calculate Daily Returns and Adjust with SL, TP, and Transaction Costs
+daily_returns <- dailyReturn(Cl(data_in_sample))
+aligned_returns <- merge(daily_returns, shifted_signals, join='inner')
+adjusted_returns <- ifelse(aligned_returns[,2] == 1,
+                           pmin(pmax(aligned_returns[,1], -sl_pips / 10000), tp_pips / 10000),
+                           ifelse(aligned_returns[,2] == -1,
+                                  pmax(pmin(aligned_returns[,1], tp_pips / 10000), -sl_pips / 10000),
+                                  0)) - 0.001 # Assuming 0.1% transaction cost
+
+# Strategy Performance Metrics
+strategyReturns_lstm <- na.omit(adjusted_returns)
+cumulativeReturns_lstm <- cumprod(1 + strategyReturns_lstm) - 1
+totalReturn_lstm <- last(cumulativeReturns_lstm)
+annualReturn_lstm <- (1 + totalReturn)^(365 / nrow(aligned_returns)) - 1
+maxDrawdownValue_lstm <- maxDrawdown(strategyReturns_lstm)
+sharpeRatioValue_lstm <- SharpeRatio.annualized(strategyReturns_lstm, Rf = 0, scale = 252)
+
+# Output Performance Metrics
+cat("Enhanced Strategy Cumulative Return: ", totalReturn_lstm, "\n")
+cat("Enhanced Strategy Annual Return: ", annualReturn_lstm , "\n")
+cat("Enhanced Strategy Max Drawdown: ", maxDrawdownValue_lstm, "\n")
+cat("Enhanced Strategy Sharpe Ratio: ", sharpeRatioValue_lstm, "\n")
+```
+
+
+
+```{r}
+# Main Strategy based on Technical Indicators
+split_date <- as.Date("2019-12-31")
+data_in_sample <- data_clean[index(data_clean) <= split_date]
+
+# Calculating Moving Averages
+shortMA <- SMA(Cl(data_in_sample), n=10)  # 10-day short-term moving average
+longMA <- SMA(Cl(data_in_sample), n=50)   # 50-day long-term moving average
+
+# Calculating RSI
+rsi <- RSI(Cl(data_in_sample), n=14)  # 14-days RSI for overbought/oversold conditions
+
+# Generating Trading Signals with RSI condition
+signals <- ifelse(shortMA > longMA & rsi > 30 & rsi < 70, 1, 
+                  ifelse(shortMA < longMA & rsi > 30 & rsi < 70, -1, 0))
+
+# Risk Managemnet - Defining SL and TP levels (as fixed pip values)
+sl_pips <- 30  # Stop-loss in pips
+tp_pips <- 60  # Take-profit in pips
+
+
+# Generate predictions on the in-sample data (for trading signal generation) based on LSTM Prediction
 lstm_predictions_in_sample <- optimized_model %>% predict(X_train)
 # Convert predictions to binary signals; this threshold can be optimized further
 lstm_signals_in_sample <- ifelse(lstm_predictions_in_sample > 0.5, 1, -1)
@@ -670,12 +1412,61 @@ final_signals <- ifelse(lstm_signals_in_sample == 1 & adjusted_signals == 1, 1,
 
 ```
 
-# without GA
+
+### Part 4(f): Enhanced Performance Metrices for Trading Strategy after Incorporating LSTM
+```{r}
+
+# Shift signals for next day execution using xts's lag function
+shifted_signals_lstm <- lag.xts(signals_xts_lstm, k = -1)
+
+# Calculate daily returns for the in-sample data
+daily_returns_lstm <- dailyReturn(Cl(data_in_sample))
+
+# Align returns with shifted signals
+# Ensure lengths are matched by trimming the first observation from returns
+aligned_returns_lstm <- daily_returns_lstm[-1]
+
+# Initialize Stop-Loss (SL), Take-Profit (TP), and transaction costs
+sl_pips_lstm <- 100  # Stop-loss in pips
+tp_pips_lstm <- 300  # Take-profit in pips
+transaction_cost_pct_lstm <- 0.001  # Transaction cost percentage
+
+# Adjust returns based on SL, TP, and the trading signals enhanced with LSTM
+adjusted_returns_lstm <- ifelse(shifted_signals_lstm == 1,
+                                pmin(pmax(aligned_returns_lstm, -sl_pips_lstm / 10000), tp_pips_lstm / 10000) - transaction_cost_pct_lstm,
+                                ifelse(shifted_signals_lstm == -1,
+                                       pmax(pmin(aligned_returns_lstm, tp_pips_lstm / 10000), -sl_pips_lstm / 10000) - transaction_cost_pct_lstm,
+                                       0))
+
+# Calculate strategy performance metrics for the in-sample period
+strategyReturns_lstm <- na.omit(adjusted_returns_lstm)
+cumulativeReturns_lstm <- cumprod(1 + strategyReturns_lstm) - 1
+totalReturn_lstm <- last(cumulativeReturns_lstm)
+annualReturn_lstm <- (1 + totalReturn_lstm)^(365 / length(aligned_returns_lstm)) - 1
+maxDrawdownValue_lstm <- maxDrawdown(strategyReturns_lstm)
+sharpeRatioValue_lstm <- SharpeRatio.annualized(strategyReturns_lstm, Rf = 0, scale = 252)
+
+# Output the performance metrics
+cat("LSTM-Enhanced Cumulative Return (2011-2019): ", totalReturn_lstm, "\n")
+cat("LSTM-Enhanced Annual Return (2011-2019): ", annualReturn_lstm, "\n")
+cat("LSTM-Enhanced Max Drawdown (2011-2019): ", maxDrawdownValue_lstm, "\n")
+cat("LSTM-Enhanced Sharpe Ratio (2011-2019): ", sharpeRatioValue_lstm, "\n")
+
+```
+
+
+# LSTM Model without GA Tunning
 ```{r}
 # Generate predictions on the in-sample data (for trading signal generation)
-lstm_predictions_in_sample <- optimized_model %>% predict(X_train)
+lstm_predictions_in_sample <- model %>% predict(X_train)
 # Convert predictions to binary signals; this threshold can be optimized further
 lstm_signals_in_sample <- ifelse(lstm_predictions_in_sample > 0.5, 1, -1)
+
+length_original_signals <- length(signals)
+length_lstm_signals <- length(lstm_predictions_in_sample)
+cat("Length of Original Signals:", length_original_signals, "\n")
+cat("Length of LSTM Signals:", length_lstm_signals, "\n")
+
 
 # Calculate the starting index for trimming the original signals
 start_index <- length_original_signals - length_lstm_signals + 1
@@ -690,9 +1481,48 @@ cat("Length of Adjusted Original Signals: ", length(adjusted_signals), "\n")
 # Example: Combine LSTM signals with RSI and MA crossover signals for a more robust strategy
 final_signals <- ifelse(lstm_signals_in_sample == 1 & adjusted_signals == 1, 1, 
                         ifelse(lstm_signals_in_sample == -1 | adjusted_signals == -1, -1, 0))
+```
 
+```{r}
+
+# Shift signals for next day execution using xts's lag function
+shifted_signals_lstm <- lag.xts(signals_xts_lstm, k = -1)
+
+# Calculate daily returns for the in-sample data
+daily_returns_lstm <- dailyReturn(Cl(data_in_sample))
+
+# Align returns with shifted signals
+# Ensure lengths are matched by trimming the first observation from returns
+aligned_returns_lstm <- daily_returns_lstm[-1]
+
+# Initialize Stop-Loss (SL), Take-Profit (TP), and transaction costs
+sl_pips_lstm <- 100  # Stop-loss in pips
+tp_pips_lstm <- 300  # Take-profit in pips
+transaction_cost_pct_lstm <- 0.001  # Transaction cost percentage
+
+# Adjust returns based on SL, TP, and the trading signals enhanced with LSTM
+adjusted_returns_lstm <- ifelse(shifted_signals_lstm == 1,
+                                pmin(pmax(aligned_returns_lstm, -sl_pips_lstm / 10000), tp_pips_lstm / 10000) - transaction_cost_pct_lstm,
+                                ifelse(shifted_signals_lstm == -1,
+                                       pmax(pmin(aligned_returns_lstm, tp_pips_lstm / 10000), -sl_pips_lstm / 10000) - transaction_cost_pct_lstm,
+                                       0))
+
+# Calculate strategy performance metrics for the in-sample period
+strategyReturns_lstm <- na.omit(adjusted_returns_lstm)
+cumulativeReturns_lstm <- cumprod(1 + strategyReturns_lstm) - 1
+totalReturn_lstm <- last(cumulativeReturns_lstm)
+annualReturn_lstm <- (1 + totalReturn_lstm)^(365 / length(aligned_returns_lstm)) - 1
+maxDrawdownValue_lstm <- maxDrawdown(strategyReturns_lstm)
+sharpeRatioValue_lstm <- SharpeRatio.annualized(strategyReturns_lstm, Rf = 0, scale = 252)
+
+# Output the performance metrics
+cat("LSTM-Enhanced Cumulative Return (2011-2019): ", totalReturn_lstm, "\n")
+cat("LSTM-Enhanced Annual Return (2011-2019): ", annualReturn_lstm, "\n")
+cat("LSTM-Enhanced Max Drawdown (2011-2019): ", maxDrawdownValue_lstm, "\n")
+cat("LSTM-Enhanced Sharpe Ratio (2011-2019): ", sharpeRatioValue_lstm, "\n")
 
 ```
+
 
 
 
@@ -744,45 +1574,111 @@ cumReturns_refined <- cumprod(1 + refined_strategyReturns) - 1
 ```
 
 
-
-
-### Part 4(f): Enhanced Performance Metrices for Trading Strategy after Incorporating LSTM
+# 5(b): Backtesting LSTM Based Strategy 
 ```{r}
 
-# Shift signals for next day execution using xts's lag function
-shifted_signals_lstm <- lag.xts(signals_xts_lstm, k = -1)
+# Scale Out-of-Sample Data (2020-2023) using Training Data parameters
+data_out_of_sample <- window(data_clean, start = as.Date("2020-01-01"), end = as.Date("2023-12-31"))
+price_data_out_of_sample <- Cl(data_out_of_sample)
+scaled_data_out_of_sample <- scale(price_data_out_of_sample, center = attr(scaled_data_train, "scaled:center"), scale = attr(scaled_data_train, "scaled:scale"))
 
-# Calculate daily returns for the in-sample data
-daily_returns_lstm <- dailyReturn(Cl(data_in_sample))
+# Preparing sequences for Out-of-Sample Data
+sequences_out_of_sample <- prepare_sequences(scaled_data_out_of_sample, sequence_length)
+X_out_of_sample <- sequences_out_of_sample$X
+Y_out_of_sample <- sequences_out_of_sample$Y  # Assuming you'd also like to have Y, even if not used for prediction
 
-# Align returns with shifted signals
-# Ensure lengths are matched by trimming the first observation from returns
-aligned_returns_lstm <- daily_returns_lstm[-1]
+# Generate predictions on the out-of-sample data
+lstm_predictions_out_of_sample <- optimized_model %>% predict(X_out_of_sample)
 
-# Initialize Stop-Loss (SL), Take-Profit (TP), and transaction costs
-sl_pips_lstm <- 100  # Stop-loss in pips
-tp_pips_lstm <- 300  # Take-profit in pips
-transaction_cost_pct_lstm <- 0.001  # Transaction cost percentage
+# Convert predictions to binary signals; this threshold can be optimized further
+lstm_signals_out_of_sample <- ifelse(lstm_predictions_out_of_sample > 0.5, 1, -1)
 
-# Adjust returns based on SL, TP, and the trading signals enhanced with LSTM
-adjusted_returns_lstm <- ifelse(shifted_signals_lstm == 1,
-                                pmin(pmax(aligned_returns_lstm, -sl_pips_lstm / 10000), tp_pips_lstm / 10000) - transaction_cost_pct_lstm,
-                                ifelse(shifted_signals_lstm == -1,
-                                       pmax(pmin(aligned_returns_lstm, tp_pips_lstm / 10000), -sl_pips_lstm / 10000) - transaction_cost_pct_lstm,
-                                       0))
+# The rest of the steps would involve integrating these signals into your trading strategy, similar to how you've done in the in-sample period.
+```
 
-# Calculate strategy performance metrics for the in-sample period
-strategyReturns_lstm <- na.omit(adjusted_returns_lstm)
-cumulativeReturns_lstm <- cumprod(1 + strategyReturns_lstm) - 1
-totalReturn_lstm <- last(cumulativeReturns_lstm)
-annualReturn_lstm <- (1 + totalReturn_lstm)^(365 / length(aligned_returns_lstm)) - 1
-maxDrawdownValue_lstm <- maxDrawdown(strategyReturns_lstm)
-sharpeRatioValue_lstm <- SharpeRatio.annualized(strategyReturns_lstm, Rf = 0, scale = 252)
 
-# Output the performance metrics
-cat("LSTM-Enhanced Cumulative Return (2011-2019): ", totalReturn_lstm, "\n")
-cat("LSTM-Enhanced Annual Return (2011-2019): ", annualReturn_lstm, "\n")
-cat("LSTM-Enhanced Max Drawdown (2011-2019): ", maxDrawdownValue_lstm, "\n")
-cat("LSTM-Enhanced Sharpe Ratio (2011-2019): ", sharpeRatioValue_lstm, "\n")
 
+```{r}
+# Setup for backtesting
+initial_deposit <- 10000  # Initial deposit in GBP
+transaction_cost_pct <- 0.001  # Transaction cost percentage
+
+# Load necessary libraries
+
+# Assuming `data_out_of_sample` is your data from 2019-2023 and `lstm_signals_out_of_sample` is prepared
+
+# Calculate technical indicators: Moving Averages and RSI
+shortMA <- SMA(Cl(data_out_of_sample), n=10)
+longMA <- SMA(Cl(data_out_of_sample), n=50)
+rsi <- RSI(Cl(data_out_of_sample), n=14)
+
+# Generate trading signals based on MA crossover and RSI, integrate LSTM signals
+signals <- ifelse(shortMA > longMA & rsi > 30 & rsi < 70, 1, 
+                  ifelse(shortMA < longMA & rsi > 30 & rsi < 70, -1, 0))
+
+signals_vector <- coredata(signals)
+
+# Calculate the length of both signals to determine the trimming needed
+length_original_signals <- length(signals_vector)
+length_lstm_signals <- length(lstm_signals_out_of_sample)
+
+# Calculate the start index for trimming the original signals to match the LSTM signals length
+# This assumes the LSTM signals correspond to the end of the out-of-sample period
+start_index <- length_original_signals - length_lstm_signals + 1
+
+# Trim the original signals to ensure they match the length of LSTM signals
+trimmed_signals <- signals_vector[start_index:length_original_signals]
+
+# Now, combine the LSTM signals with the trimmed original signals
+final_signals <- ifelse(lstm_signals_out_of_sample == 1 & trimmed_signals == 1, 1,
+                        ifelse(lstm_signals_out_of_sample == -1 | trimmed_signals == -1, -1, 0))
+
+# Step 1: Calculate the padding needed based on the sequence length used for predictions
+padding_length <- nrow(data_out_of_sample) - length(final_signals)
+
+# Step 2: Create the padding
+padding <- rep(NA, padding_length)  # Or rep(0, padding_length) if you prefer neutral signals over NA
+
+# Step 3: Combine the padding with final_signals
+combined_signals <- c(padding, final_signals)
+
+# Step 4: Convert the combined signals into an xts object
+signals_xts <- xts(combined_signals, order.by = index(data_out_of_sample))
+
+
+# Shift signals for execution on the next day
+shifted_signals <- lag.xts(signals_xts, k = -1)
+
+# Calculate daily returns for the out-of-sample data
+daily_returns <- dailyReturn(Cl(data_out_of_sample))
+aligned_returns <- daily_returns[-1]  # Align with shifted signals
+
+# Adjust returns based on trading signals, SL/TP, and transaction costs
+sl_pips <- 30  # Stop-loss in pips
+tp_pips <- 60  # Take-profit in pips
+adjusted_returns <- ifelse(shifted_signals == 1, 
+                           pmin(pmax(aligned_returns, -sl_pips / 10000), tp_pips / 10000) - transaction_cost_pct,
+                           ifelse(shifted_signals == -1,
+                                  pmax(pmin(aligned_returns, tp_pips / 10000), -sl_pips / 10000) - transaction_cost_pct,
+                                  0))
+
+# Calculate strategy performance metrics
+strategy_returns <- na.omit(adjusted_returns)
+cum_returns <- cumprod(1 + strategy_returns) - 1
+total_returns <- last(cum_returns)
+annual_returns <- (1 + total_returns)^(365 / length(aligned_returns)) - 1
+max_drawdown <- maxDrawdown(strategy_returns)
+sharpe_ratio <- SharpeRatio.annualized(strategy_returns, Rf = 0, scale = 252)
+
+# Calculate total transactions cost and final balance
+total_transactions_cost <- sum(abs(strategy_returns)) * transaction_cost_pct
+final_balance <- initial_deposit * (1 + total_returns) - total_transactions_cost
+profit_or_loss <- final_balance - initial_deposit
+
+# Print results
+# Print metrics for strategy performance
+cat("Strategy Total Returns - Backtesting: ", total_returns, "\n")
+cat("Strategy Annual Returns - Backtesting: ", annual_returns, "\n")
+cat("Strategy Maximum Drawdown - Backtesting: ", maxDrawdown(strategy_returns), "\n") # Directly print maxDrawdown
+cat("Strategy Sharpe Ratio - Backtesting: ", sharpe_ratio, "\n")
 ```
