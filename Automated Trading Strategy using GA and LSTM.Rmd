@@ -415,65 +415,69 @@ data_validation <- window(data_clean, start = validation_start_date, end = valid
 data_test <- window(data_clean, start = test_start_date, end = test_end_date)
 
 # Function to preprocess data
-preprocess_data <- function(data) {
-  close_prices <- Cl(data)
-  scaled_close_prices <- scale(close_prices)
-  optimized_sma_short <- SMA(scaled_close_prices, n=round(best_params[1]))
-  optimized_sma_long <- SMA(scaled_close_prices, n=round(best_params[2]))
-  optimized_rsi <- RSI(scaled_close_prices, n=round(best_params[3]))
-  features <- cbind(scaled_close_prices, optimized_sma_short, optimized_sma_long, optimized_rsi)
-  features <- na.omit(features)
+preprocess_data <- function(data, include_features = c("Close")) {
+  # Selecting and scaling the features
+  selected_data <- data[, include_features]
+  scaled_data <- scale(selected_data)
   
+  # Generating sequences
   sequence_length <- 20
   X <- list()
   y <- list()
-  for(i in 1:(nrow(features) - sequence_length)) {
-    X[[i]] <- features[(i:(i + sequence_length - 1)), ]
-    y[[i]] <- features[(i + sequence_length), 1]
+  
+  for (i in 1:(nrow(scaled_data) - sequence_length)) {
+    X[[i]] <- scaled_data[(i:(i + sequence_length - 1)), ]
+    y[[i]] <- scaled_data[(i + sequence_length), 1]  # Assuming 'Close' is always the first feature for prediction
   }
-  X <- array(unlist(X), dim = c(length(X), sequence_length, ncol(features)))
+  
+  X <- array(unlist(X), dim = c(length(X), sequence_length, ncol(selected_data)))
   y <- unlist(y)
   
   return(list(X = X, Y = y))
 }
 
+
 # Preprocessing data for each set
-train_data <- preprocess_data(data_train)
-validation_data <- preprocess_data(data_validation)
-test_data <- preprocess_data(data_test)
+train_data <- preprocess_data(data_train, include_features = c("Open", "High", "Low", "Close", "Volume"))
+validation_data <- preprocess_data(data_validation, include_features = c("Open", "High", "Low", "Close", "Volume"))
+test_data <- preprocess_data(data_test, include_features = c("Open", "High", "Low", "Close", "Volume"))
 ```
 
 
 
 # Defining the LSTM Model Architecture and its Training
 ```{r}
+library(magrittr)
+library(tidyverse)
+
+
+data_clean <- na.omit(data_clean) # Removing rows with NaN values
+data_clean <- data_clean[!apply(data_clean, 1, function(x) any(is.infinite(x))), ] # Removing rows with infinite values
+
+
+
 best_model <- NULL
 best_val_loss <- Inf
 
-for(units in c(20, 50, 100)) {
-  model <- keras_model_sequential() %>%
-    layer_lstm(units = units, input_shape = c(sequence_length, ncol(train_data$X[,,1])), return_sequences = TRUE) %>%
-    layer_dropout(rate = 0.2) %>%
-    layer_lstm(units = units / 2, return_sequences = FALSE) %>%
-    layer_dropout(rate = 0.2) %>%
-    layer_dense(units = 1)
-  
-  model %>% compile(
-    loss = 'mse',
-    optimizer = optimizer_adam(),
-    metrics = c('mae')
-  )
-  
-  # Early Stopping
-  early_stop <- callback_early_stopping(monitor = "val_loss", patience = 10, restore_best_weights = TRUE)
-  
-  history <- model %>% fit(
-    train_data$X, train_data$Y,
-    epochs = 100,
-    batch_size = 32,
-    validation_data = list(validation_data$X, validation_data$Y),
-    callbacks = list(early_stop)
-  )
+model <- keras_model_sequential() %>%
+  layer_lstm(units = 10, input_shape = c(20, 5), kernel_initializer = 'glorot_uniform', return_sequences = FALSE) %>%
+  layer_dropout(rate = 0.1) %>%
+  layer_dense(units = 1)
+
+model %>% compile(
+  loss = 'mse',
+  optimizer = optimizer_adam(learning_rate = 1e-5, clipvalue = 0.5),
+  metrics = c('mae')
+)
+
+history <- model %>% fit(
+  train_data$X, train_data$Y,
+  epochs = 100,
+  batch_size = 32,
+  validation_data = list(validation_data$X, validation_data$Y),
+  callbacks = list(early_stop)
+)
+
   
   # Save the best model based on validation loss
   val_loss <- min(history$metrics$val_loss)
@@ -482,6 +486,8 @@ for(units in c(20, 50, 100)) {
     best_model <- model
   }
 }
+
+
 ```
 
 # Evaluating LSTM Model's Performnace 
