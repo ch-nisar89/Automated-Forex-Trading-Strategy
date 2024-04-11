@@ -2,7 +2,9 @@
 title: "AUTOMATED TRADING FOREX STRATEGY - GA AND LSTM OPTIMIZED"
 author: "Nisar Ahmed"
 date: "`r Sys.Date()`"
-output: pdf_document
+output:
+  html_document:
+    df_print: paged
 ---
 Team Members: 202353542-Nisar Ahmed, 202353544-Muhammad Salman Khan
 
@@ -241,6 +243,7 @@ print(best_params)
 ```{r}
 # Data Pre-processing for LSTM
 
+sequence_length <- 20
 # Training Data (2011-2017)
 train_start_date <- as.Date("2011-01-01")
 train_end_date <- as.Date("2017-12-31")
@@ -265,7 +268,7 @@ preprocess_data <- function(data) {
   features <- cbind(scaled_close_prices, optimized_sma_short, optimized_sma_long, optimized_rsi)
   features <- na.omit(features)
   
-  sequence_length <- 20
+  
   X <- list()
   y <- list()
   for(i in 1:(nrow(features) - sequence_length)) {
@@ -299,7 +302,6 @@ num_timesteps <- sequence_length
 best_model <- NULL
 best_val_loss <- Inf
 
-sequence_length <- 20
 for (units in units_options) {
     for (dropout_rate in dropout_rates) {
         for (lr in learning_rates) {
@@ -999,6 +1001,7 @@ test_evaluation <- best_model %>% evaluate(
 cat("Test Loss:", test_evaluation[[1]], "\n")
 cat("Test MAE:", test_evaluation[[2]], "\n")
 ```
+
 
 
 
