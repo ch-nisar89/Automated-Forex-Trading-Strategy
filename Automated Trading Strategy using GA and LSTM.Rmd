@@ -2,11 +2,10 @@
 title: "AUTOMATED TRADING FOREX STRATEGY - GA AND LSTM OPTIMIZED"
 author: "Nisar Ahmed"
 date: "`r Sys.Date()`"
-output:
-  html_document:
-    df_print: paged
+output: pdf_document
 ---
-Team Members: 202353542-Nisar Ahmed, 202353544-Muhammad Salman Khan
+
+# Team Members: "202353542-Nisar Ahmed, 202353544-Muhammad Salman Khan"
 
 # Part 1: Background to the Problem
 ### Introduction
@@ -27,7 +26,7 @@ Team Members: 202353542-Nisar Ahmed, 202353544-Muhammad Salman Khan
 ### Literarure Review
 - The efficacy of combining Moving Average crossover with RSI has been well-documented in the literature, highlighting its utility in capturing market trends and momentum (Pring, 2002). Genetic Algorithms (GA) have emerged as a potent tool for optimizing trading strategies, including parameter selection for technical indicators, enhancing profitability by identifying optimal configurations in complex, multidimensional spaces (Abraham et al., 2022). Long Short-Term Memory (LSTM) networks, a class of deep learning models, have demonstrated remarkable success in forecasting financial time series, capturing long-term dependencies and nuances in market data (Fischer & Krauss, 2018).
 
-- References
+### References
   - Pring, M.J. (2002). Technical Analysis Explained: The Successful Investor's Guide to Spotting Investment Trends and Turning Points. McGraw-Hill Education.
 
   - Abraham, R., El Samad, M., Bakhach, A.M., El-Chaarani, H., Sardouk, A., El Nemar, S., & Jaber, D. (2022). Forecasting a Stock Trend Using Genetic Algorithm and Random Forest. Journal of Risk and Financial Management, 15(5), 188. 
@@ -36,7 +35,7 @@ Team Members: 202353542-Nisar Ahmed, 202353544-Muhammad Salman Khan
 
 # Part 2: Overview of Data
 ### Step 2(a): Loading necessary packages
-```{r}
+```{r include=FALSE}
 options(repos = c(CRAN = "https://cran.rstudio.com/"))
 necessary_packages <- c("GA", "quantmod", "TTR", "xts", "zoo", "PerformanceAnalytics", "dplyr", "reshape2", "tidyr", "ggplot2", "neuralnet", "rnn", "keras", "tensorflow", "tinytex")
 
@@ -63,13 +62,14 @@ library(neuralnet)
 library(rnn)
 library(keras)
 tensorflow::install_tensorflow(extra_packages = 'tensorflow-macos')
+tensorflow::install_tensorflow(extra_packages = 'tensorflow-macos')
 tinytex::install_tinytex(force = TRUE)
 
 py_config()
 ```
 
 ### Step 2(b): Fetching the Historical Data
-```{r}
+```{r echo=TRUE}
 # Defining the Forex pair symbol and fetching its historical data from Yahoo Finance
 symbol <- "GBPUSD=X"  # The Forex pair symbol for British Pound to US Dollar
 data <- getSymbols(symbol, src = "yahoo", from = "2011-01-01", to = "2023-12-31", auto.assign = FALSE)
@@ -83,7 +83,7 @@ sum(is.na(data))
 Interpolating missing values linearly, this helps to maintain the integrity of the dataset for subsequent analysis by:
 - It preserves the continuity and integrity of our time series data, which is essential for accurate analysis.
 - It maintains the underlying trends in the data by estimating missing values with a straight line between existing points, making it particularly suitable for financial time series.
-```{r}
+```{r echo=FALSE}
 data_clean <- data
 for(i in 1:ncol(data_clean)) {
   data_clean[, i] <- na.approx(data_clean[, i])
@@ -98,12 +98,12 @@ colnames(data_clean) <- gsub("GBPUSD=X.", "", colnames(data_clean))
 head(data_clean)
 ```
 ### 2(d) - Data Overview and Visulaization
-```{r}
+```{r echo=TRUE}
 # Summary Statistics for Closing Prices
 summary_stats <- summary(data_clean$Close)
 print(summary_stats)
 ```
-```{r}
+```{r echo=FALSE}
 # Plotting the Historical Closing Prices
 library(ggplot2)
 ggplot(data_clean, aes(x = index(data_clean), y = Close)) + 
@@ -119,7 +119,7 @@ The summary shows key statistics for GBP/USD closing prices between January 3, 2
 - The trading strategy employs technical analysis indicators to generate buy and sell signals based on the analysis of the GBP/USD forex pair. The strategy utilizes:
   - Moving Averages (MAs): Two types are calculated — a 10-day short-term moving average (shortMA) and a 50-day long-term moving average (longMA). These are used to determine market trend direction. Strategy is based upon the crossover of these MAs; when the shortMA crosses above the longMA, it suggests an uptrend, and vice versa for a downtrend.
   - Relative Strength Index (RSI): Set with a 14-day period to identify overbought (above 70) or oversold (below 30) conditions. This strategy refines its entry points by considering trades only when the RSI is between 30 and 70, avoiding extremes where reversals are likely.
-  - Risk Management: Fixed stop-loss (SL) and take-profit (TP) levels measured in pips (30 pips for SL and 60 pips for TP) are used initially to manage the risk associated with each trade - balanceing the potential reward against the risk
+  - Risk Management: Fixed stop-loss (SL) and take-profit (TP) levels measured in pips (30 pips for SL and 60 pips for TP) are used initially to manage the risk associated with each trade - balancing the potential reward against the risk
 ```{r}
  # Spiting the data for in-sample testing
 split_date <- as.Date("2019-12-31")
@@ -143,9 +143,9 @@ tp_pips <- 60  # Take-profit in pips
 ``` 
 
 
-### Part 3(b):Optimizing Trading Strategy through GA
-- GA is used to optimize trading startegy by fine-tuning its parameters such as the lengths of moving averages and RSI thresholds, alongside defining optimal stop-loss and take-profit levels, to enhance the strategy's profitability.
-```{r}
+### Part 3(b):Optimizing Trading Strategy through GA 
+- GA is used to optimize trading strategy by fine-tuning its parameters such as the lengths of moving averages and RSI thresholds, alongside defining optimal stop-loss and take-profit levels, to enhance the strategy's profitability.
+```{r include=FALSE}
 # Defining a fitness function for the GA optimization
 fitness_function <- function(params) {
   shortMA_length <- round(params[1])
@@ -225,9 +225,9 @@ early_stopping_monitor <- function(object) {
 ga_results <- ga(type = "real-valued",
                  fitness = fitness_function,
                  lower = c(5, 30, 10, 20, 40), # Lower bounds
-                 upper = c(50, 100, 30, 100, 200), # Upper bounds
-                 popSize = 50,
-                 maxiter = 100,
+                 upper = c(50, 150, 30, 150, 300), # Upper bounds
+                 popSize = 100,
+                 maxiter = 150,
                  monitor = early_stopping_monitor) 
 
 # Extracting the best parameters
@@ -236,11 +236,11 @@ best_params <- ga_results@solution
 print(best_params)
 ```
 
-### Part 3(c): Optimizing the GA Optimzed Trading Strategy through NN (LSTM)
-- LSTM-based forecasting is applied to a strategy optimized via Genetic Algorithms, focusing on the financial data from 2011 through 2019. 
+### Part 3(c): Optimizing the GA Optimzed Trading Strategy through NN: LSTM 
+- Hybrid ML approach is adopted in the assignment where LSTM-based forecasting is applied to a strategy optimized via Genetic Algorithms, focusing on the financial data from 2011 through 2019. 
 - The approach scales price data and utilizes features from optimized technical indicators like short-term and long-term SMAs and RSI, tailored from GA optimization findings.
 - The architecture of the model is fine-tuned across essential hyper-parameters like sequence lengths, number of units, dropout rates, and learning rates to achieve minimal validation loss, thereby pinpointing the optimal model setup for predicting market movements.
-```{r}
+```{r include=FALSE}
 # Data Pre-processing for LSTM
 
 sequence_length <- 20
@@ -296,17 +296,15 @@ dropout_rates <- c(0.1, 0.2, 0.3)
 learning_rates <- c(0.001, 0.0005, 0.01)  
 
 
-num_features <- dim(train_data$X)[3]  
-num_timesteps <- sequence_length
-
 best_model <- NULL
 best_val_loss <- Inf
 
+sequence_length <- 20
 for (units in units_options) {
     for (dropout_rate in dropout_rates) {
         for (lr in learning_rates) {
             model <- keras_model_sequential() %>%
-              layer_lstm(units = units, input_shape = c(num_timesteps, num_features), return_sequences = TRUE) %>%
+              layer_lstm(units = units, input_shape = c(20, 4), return_sequences = TRUE) %>%
               layer_dropout(rate = dropout_rate) %>%
               layer_lstm(units = units / 2, return_sequences = FALSE) %>%
               layer_dropout(rate = dropout_rate) %>%
@@ -363,8 +361,10 @@ if(volatility_measure > value) {
 
 
 # Part 4: Performance Overview (Training Data) - Trading Strategy vs GA Optimized vs LSTM Based
-
 ### Calculating Performance Metrices for Trading Strategy
+- Performance Metrics of four distinct trading strategies (1) a basic trading strategy (2) Buy and Hold benchmark strategy, (3) GA optimized strategy and, (4) Long Short-Term Memory (LSTM) neural network-based approach were calculated. 
+- Each strategy underwent a thorough examination using in-sample data from 2011 to 2019, allowing for the optimization and training of models within a known market context. 
+- This period served as the foundation for strategy development and refinement, with the primary aim of establishing a robust framework for each approach.
 ```{r}
  # Spiting the data for in-sample testing
 split_date <- as.Date("2019-12-31")
@@ -438,7 +438,7 @@ for (i in 1:length(adjusted_returns_aligned)) {
 ```
 
 ### Using Buy and Hold as a Benchmark for Comparison
-```{r}
+```{r include=FALSE}
 # Calculating Metrics for Strategy
 
 
@@ -481,8 +481,8 @@ BenchMark_profit_or_loss <- BenchMark_final_balance - initial_deposit
 ```
 
 
-### Optimization of Trading Strategy through GA
-```{r}
+### Optimization of Trading Strategy through GA 
+```{r include=FALSE}
 # Optimized strategy with the best parameters from GA
 optimized_shortMA_length <- round(best_params[1])
 optimized_longMA_length <- round(best_params[2])
@@ -529,8 +529,8 @@ optimized_final_balance <- initial_deposit + initial_deposit * optimized_total_r
 optimized_profit_or_loss <- optimized_final_balance - initial_deposit
 ```
 
-### Optimizng through NN (LSTM)
-```{r}
+### Optimizng through NN: LSTM 
+```{r include=FALSE}
 # Applying the dynamic threshold to adjust signals based on predictions
 adjusted_signals <- ifelse(predictions > higher_threshold, 1, 
                            ifelse(predictions < lower_threshold, -1, 0))  
@@ -539,6 +539,7 @@ adjusted_signals <- ifelse(predictions > higher_threshold, 1,
 start_date_pos <- sequence_length + 1 
 end_date_pos <- start_date_pos + length(adjusted_signals) - 1
 corrected_date_sequence <- index(data_in_sample)[start_date_pos:end_date_pos]
+
 
 # Creating an xts object for adjusted signals
 adjusted_signals_xts <- xts(adjusted_signals, order.by=corrected_date_sequence)
@@ -581,8 +582,21 @@ nn_optimized_profit_or_loss <- nn_optimized_final_balance - initial_deposit
 ```
 
 
-### Part 4(a): Performance Metrics : "Buy and Hold as a Benchmark" vs "Trading Strategy" vs "GA Optimization" vs "LSTM Optimized"
-```{r}
+### Part 4(a): Comaparison of Performance Metrics : "Buy and Hold as a Benchmark" vs "Trading Strategy" vs "GA Optimization" vs "LSTM Optimized"
+
+#### Buy and Hold Benchmark Strategy:
+- This strategy, despite its simplicity, faced a tough period with a -15.79% return, leading to a significant value drop in the portfolio. The substantial maximum drawdown of 29.94% and a negative Sharpe ratio reflect the strategy's inability to mitigate risks effectively, highlighting its limitations in a volatile market.
+
+#### Traditional Trading Strategy:
+- Contrary to the passive approach, this strategy utilizing moving averages and RSI secured a 73% return, demonstrating substantial growth and a better balance between risk and return. Its positive Sharpe ratio and lower maximum drawdown compared to the benchmark signify a more resilient and proactive investment approach.
+
+#### GA Optimized Trading Strategy:
+- Remarkably outperforming others, this strategy achieved a 134.17% return through the strategic optimization of trading parameters via Genetic Algorithms. The lowest maximum drawdown and high Sharpe ratio illustrate superior risk management, emphasizing GA's efficacy in uncovering optimal trade settings. The success here underscores the transformative potential of Genetic Algorithms in refining trading strategies to capitalize on market efficiencies and maximize profitability.
+
+#### NN Optimized Trading Strategy:
+- LSTM base approach, despite its potential, ended with a -9.68% return. The negative annual return and Sharpe ratio, coupled with a moderate maximum drawdown, hint at possible challenges like overfitting. It underscores the nuanced complexity and the need for meticulous calibration when applying deep learning models like LSTMs in trading strategies.
+
+```{r echo=FALSE}
 # Printing metrics for Buy and Hold Bench Mark
 cat("'Performance Metrics Calculated aginst Initial Depoist of 10,000 GBP' \n\n")
 
@@ -610,7 +624,7 @@ cat("Annual Returns: ", optimized_annual_returns, "\n")
 cat("Max Drawdown: ", maxDrawdown(optimized_strategy_returns), "\n")
 cat("Sharpe Ratio: ", optimized_sharpe_ratio, "\n")
 cat("Total Profit/Loss: ", optimized_profit_or_loss, "\n")
-cat("Final Balance: ", optimized_final_balance, "\n")
+cat("Final Balance: ", optimized_final_balance, "\n\n")
 
 # Printing metrics for NN Optimized Trading Strategy
 cat("NN Optimized Trading Strategy Metrics:\n")
@@ -624,7 +638,7 @@ cat("Final Balance: ", nn_optimized_final_balance, "\n")
 
 
 ### Part 4(b): Visulaization - Cumulative Returns Over Time ("Buy and Hold as a Benchmark" vs "Trading Strategy" vs "GA Optimization" vs "LSTM Optimized")
-```{r}
+```{r echo=TRUE}
 # CumReurns for GA Optimized strategy
 optimized_strategy_cumReturns <- cumprod(1 + optimized_strategy_returns) - 1
 
@@ -648,9 +662,11 @@ ggplot(allCumReturnsMelted, aes(x = Date, y = `Cumulative Returns`, color = Stra
     theme(legend.title = element_blank())
 
 ```
+- The GA Optimized Trading Strategy stands out with a remarkable cumulative return of 134.17%, showcasing the power of genetic algorithms in enhancing trading strategy performance significantly beyond the initial deposit. 
+- In contrast, the Buy and Hold Benchmark and NN Optimized Trading Strategy reflect the market's volatility and the complexity of predictive modeling, with returns of -15.79% and -9.68% respectively, underscoring the challenges of passive strategies and the nuanced application of neural networks.
 
 ### Part 4(c): Visulaization - Drawdown Over Time 
-```{r}
+```{r echo=TRUE}
 # Calculating equity curve and drawdowns for each strategy
 
 # For the Trading Strategy
@@ -687,37 +703,13 @@ ggplot(drawdownsMelted, aes(x = Date, y = Drawdowns, color = Strategy)) +
     theme(legend.title = element_blank())
  
 ```
-
-### Part (4d): LSTM Model's Performance: Training (2018) vs Validation (2019) 
-```{r}
-plot(history$metrics$val_loss, type = 'l', col = 'red', ylim = c(min(c(history$metrics$loss, history$metrics$val_loss)), max(c(history$metrics$loss, history$metrics$val_loss))), xlab = "Epochs", ylab = "Loss", main = "Training vs Validation Loss")
-lines(history$metrics$loss, type = 'l', col = 'blue')
-legend("topright", legend=c("Validation Loss", "Training Loss"), col=c("red", "blue"), lty=1)
-
-plot(history$metrics$val_mean_absolute_error, type = 'l', col = 'red', ylim = c(min(c(history$metrics$mean_absolute_error, history$metrics$val_mean_absolute_error)), max(c(history$metrics$mean_absolute_error, history$metrics$val_mean_absolute_error))), xlab = "Epochs", ylab = "MAE", main = "Training vs Validation MAE")
-lines(history$metrics$mean_absolute_error, type = 'l', col = 'blue')
-legend("topright", legend=c("Validation MAE", "Training MAE"), col=c("red", "blue"), lty=1)
-
-
-# Training metrics
-final_train_loss <- history$metrics$loss[length(history$metrics$loss)]
-final_train_mae <- history$metrics$mean_absolute_error[length(history$metrics$mean_absolute_error)]
-
-# Validation metrics
-final_val_loss <- history$metrics$val_loss[length(history$metrics$val_loss)]
-final_val_mae <- history$metrics$val_mean_absolute_error[length(history$metrics$val_mean_absolute_error)]
-
-# Printing training and validation metrics
-cat("Final Training Loss:", final_train_loss, "\n")
-cat("Final Validation Loss:", final_val_loss, "\n")
-cat("Final Training MAE:", final_train_mae, "\n")
-cat("Final Validation MAE:", final_val_mae, "\n")
-```
-
+- The graph depicts the drawdown over time for different trading strategies. The GA Optimized strategy exhibits the least drawdown, indicating a potentially lower risk profile compared to others. In contrast, the Buy and Hold strategy seems to experience the deepest drawdowns, reflecting higher risk or significant market downturns during the period observed
 
 
 # Part (5): Backtesting and Model Performance (Test Data: 2020-2023)
 ### Part (5a): Out of Sample Backtesting for "Trading Strategy" and "Buy & Hold Bench Mark"
+- For out-of-sample backtesting, the period from 2020 to 2023 was selected to test the strategies' effectiveness against unseen market conditions, providing insights into their predictive capabilities and adaptability to market changes. 
+- This phase is critical for assessing the real-world applicability of each strategy, offering a clearer view of potential performance in live trading environments.
 ```{r}
  # Initial Fixed Deposit
 initial_deposit <- 10000  # 10,000 GBP
@@ -817,7 +809,7 @@ bh_profit_or_loss <- bh_final_balance - initial_deposit
 
 
 ### Part (5b): Out of Sample Backtesting with GA Optimised Strategy
-```{r}
+```{r include=FALSE}
 # Applying the optimized parameters to out-of-sample data
 ga_optimized_shortMA <- SMA(Cl(data_out_of_sample), n=optimized_shortMA_length)
 ga_optimized_longMA <- SMA(Cl(data_out_of_sample), n=optimized_longMA_length)
@@ -869,7 +861,7 @@ ga_optimized_profit_or_loss <- ga_optimized_final_balance - initial_deposit
 ```
 
 ### Part (5c):Backtesting LSTM Based Strategy 
-```{r}
+```{r include=FALSE}
 
 # Scaling Out-of-Sample Data (2020-2023)
 data_out_of_sample <- window(data_clean, start = as.Date("2020-01-01"), end = as.Date("2023-12-31"))
@@ -951,7 +943,7 @@ profit_or_loss_lstm <- final_balance_lstm - initial_deposit
 
 
 ### Part (5d): Comparison of Performnace Metrics - Out of Sample Backtesting (2020-2023)
-```{r}
+```{r echo=FALSE}
 # Buy and Hold Metrics
 cat("Buy-and-Hold Total Returns - Backtesting:", as.numeric(buyAndHoldTotalReturns), "\n")
 cat("Buy-and-Hold Annual Returns - Backtesting:", buyAndHoldAnnualReturns, "\n")
@@ -987,7 +979,8 @@ cat("LSTM Sharpe Ratio - Backtesting: ", sharpe_ratio_lstm, "\n")
 cat("LSTM Total Profit/Loss - Backtesting:", profit_or_loss_lstm, "\n")
 cat("LSTM Final Balance - Backtesting:", final_balance_lstm, "\n\n")
 ```
-
+- The Traditional Trading Strategy proved to be quite effective during backtesting, yielding a 62.87% return. This robust performance is emphasized by a notably high Sharpe ratio, indicating a well-compensated return for the risk taken. Its low maximum drawdown, at just over 5%, suggests it managed to avoid the worst of the market dips and showed resilience during turbulent times in the Forex market.
+- The GA Optimized Strategy's impressive 92.68% total return showcases how well Genetic Algorithms can optimize trading strategies. Despite a slight drop in performance from training to real-world testing, it still delivered strong returns. This dip suggests the strategy may be a bit too tailored to past data, and not fully ready for unexpected market events like the pandemic or Brexit.
 ### Part (5b): LSTM Model's Performance: Test Data
 # Evaluating LSTM Model's Performnace 
 ```{r}
@@ -1003,19 +996,14 @@ cat("Test MAE:", test_evaluation[[2]], "\n")
 ```
 
 
+## Findings:
+- The assignment delved into optimizing Forex trading strategies for the GBP/USD pair through Genetic Algorithms (GA) and Long Short-Term Memory (LSTM) networks, spanning technical indicators and advanced machine learning. The strategies were rigorously developed, optimized, and tested using R, revealing nuanced insights into their operational dynamics and performance across different market conditions.
+### Traditional Trading Strategy: 
+- Demonstrated robustness in backtesting, with a notable return of 62.87%, highlighted by a strong Sharpe ratio and minimal drawdown, suggesting effective risk management. 
+### GA Optimized Strategy: 
+- Exhibited exceptional performance, achieving a 92.68% return in backtesting. Although slightly reduced from training to real-world testing, it underscored the potency of GA in refining trading strategies, albeit with potential overfitting 
+### LSTM Optimized Strategy: 
+- Offered a glimpse into the complexity of integrating neural networks, showing mixed results that indicate a need for careful model tuning and validation to prevent overfitting and to enhance predictive accuracy.
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+## Conclusions:
+The comparative analysis across different strategies, including Buy and Hold as a benchmark, indicated the transformative potential of combining technical analysis with machine learning for Forex trading. The GA Optimized Strategy stood out, significantly outperforming the benchmark and traditional approaches, though it hinted at susceptibility to market anomalies not captured in historical data. The LSTM model, despite its advanced capabilities, underscored the challenges inherent in deploying deep learning models in financial markets—requiring meticulous optimization to truly harness its predictive power.
